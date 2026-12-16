@@ -1,0 +1,652 @@
+name: MeowDisplay
+options:
+  createIntermediateGroups: true
+# Swift Package Manager dependencies. Sparkle is the macOS apps' out-of-store
+# auto-update framework (issue #52): embedded open-source code + CLI tooling,
+# not a hosted service. Feed URLs and the EdDSA public key are set on the Mac
+# targets below.
+packages:
+  # Exact versions, so a clean checkout builds against the same libraries the
+  # release candidate was tested with (the resolved file lives in the
+  # generated, untracked project). Raise them deliberately, then re-test.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    # 2.9 is the first release that supports signed feeds
+    # (SURequireSignedFeed below).
+    exactVersion: "2.10.1"
+  SwiftCertificates:
+    url: https://github.com/apple/swift-certificates
+    exactVersion: "1.21.1"
+  SwiftASN1:
+    url: https://github.com/apple/swift-asn1
+    exactVersion: "1.7.3"
+  # Not linked directly: pins swift-certificates' own dependency.
+  SwiftCrypto:
+    url: https://github.com/apple/swift-crypto
+    exactVersion: "5.0.3"
+  # Skydive Remote: local package (availability, blackout, live speech, tray).
+  SkydiveKit:
+    path: SkydiveKit
+schemes:
+  OpenSidecarMac:
+    build:
+      targets:
+        OpenSidecarMac: all
+    test:
+      targets:
+        - OpenSidecarMacTests
+  OpenSidecariOS:
+    build:
+      targets:
+        OpenSidecariOS: all
+    test:
+      targets:
+        - OpenSidecariOSUITests
+  # Inherited from MeowDisplay's Xcode Cloud iPhone Duo run: the classes the GitHub ios-duo
+  # job runs, with no live Mac. A scheme of its own, so the others and their runs are unchanged.
+  OpenSidecariOSDuo:
+    build:
+      targets:
+        OpenSidecariOS: all
+    test:
+      testPlans:
+        - path: iOSUITests/DuoUITests.xctestplan
+          defaultPlan: true
+  OpenSidecarMacReceiver:
+    build:
+      targets:
+        OpenSidecarMacReceiver: all
+# DEVELOPMENT_TEAM comes from the environment (see generate.sh / .env) so no
+# personal team ID lives in the repo. Unset = unsigned, fine for CI.
+settings:
+  base:
+    DEVELOPMENT_TEAM: ${DEVELOPMENT_TEAM}
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_VERSION: "6"
+    # Lets Xcode auto-extract new user-facing strings into each target's
+    # Localizable.xcstrings on every build, so the String Catalog stays in
+    # sync with the source without a manual export step.
+    SWIFT_EMIT_LOC_STRINGS: YES
+    # Version defaults for local builds. CI overrides both via xcargs:
+    # MARKETING_VERSION from the release tag, CURRENT_PROJECT_VERSION from
+    # the GitHub Actions run number (monotonic, keeps TestFlight builds unique).
+    MARKETING_VERSION: "0.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  OpenSidecarMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - Mac
+      - Shared
+      # The unified app's "Use This Mac as a Display" role: the Mac
+      # Receiver's code, minus its own app entry point and bundle resources
+      # (MeowDisplay keeps one icon, string catalog and Info.plist). The
+      # standalone receiver target below still builds all of it for macOS
+      # 12-13.
+      - path: MacReceiver
+        excludes:
+          - OpenSidecarMacReceiverApp.swift
+          - Info.plist
+          - "*.entitlements"
+          - "*.xcstrings"
+          - Assets.xcassets
+    dependencies:
+      - package: Sparkle
+      - package: SwiftCertificates
+        product: X509
+      - package: SwiftASN1
+        product: SwiftASN1
+      - package: SkydiveKit
+        product: SkydiveCore
+      - package: SkydiveKit
+        product: SkydiveMac
+      # Skydive Remote: agent selection, Freefall and owner-registered adapters.
+      - package: SkydiveKit
+        product: SkydiveAgents
+      # Skydive Remote: the optional recovery helper (Mac/SkydiveRecoveryHelper.swift),
+      # embedded next to the app's own executable and signed with it.
+      - target: SkydiveRecoveryAgent
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
+    postBuildScripts:
+      # Skydive Remote: the helper's launchd description, named and labelled from this
+      # build's bundle ID (Release and Debug differ). Runs before Xcode signs the app.
+      - name: Skydive recovery helper plist
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents/$(PRODUCT_BUNDLE_IDENTIFIER).recovery.plist
+        script: |
+          set -euo pipefail
+          dir="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Library/LaunchAgents"
+          plist="${dir}/${PRODUCT_BUNDLE_IDENTIFIER}.recovery.plist"
+          mkdir -p "$dir"
+          cat > "$plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>Label</key><string>${PRODUCT_BUNDLE_IDENTIFIER}.recovery</string>
+            <key>BundleProgram</key><string>Contents/MacOS/SkydiveRecoveryAgent</string>
+            <key>AssociatedBundleIdentifiers</key><array><string>${PRODUCT_BUNDLE_IDENTIFIER}</string></array>
+            <key>RunAtLoad</key><true/>
+            <key>KeepAlive</key><true/>
+            <key>ProcessType</key><string>Background</string>
+            <key>LimitLoadToSessionType</key><string>Aqua</string>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "$plist"
+      # Skydive Remote: Freefall's runtime (scripts/bundle-freefall.sh), copied into
+      # Resources/Freefall and signed with this build's identity, before Xcode signs the app.
+      - name: Embed Freefall
+        basedOnDependencyAnalysis: false
+        script: |
+          "${PROJECT_DIR}/scripts/embed-freefall.sh"
+    info:
+      path: Mac/Info.plist
+      properties:
+        NSPrincipalClass: NSApplication
+        CFBundleDisplayName: $(BUNDLE_DISPLAY_NAME)
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSUIElement: true
+        NSLocalNetworkUsageDescription: Moonlid connects to your iPhone, iPad, Android device or other Mac over your Wi-Fi network.
+        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp"]
+        # Skydive Remote: speech for agents that take text is recognized on this Mac only.
+        NSSpeechRecognitionUsageDescription: When you hold to talk to an agent such as Freefall, your speech is turned into text on this Mac for you to review. Recognition stays on this Mac.
+        LSApplicationCategoryType: public.app-category.utilities
+        # The receiver role keeps its own identity and pins (see
+        # ReceiverRoleConfiguration / TrustStore.receiverRole).
+        MeowDisplayReceiverRoleTrust: separate
+        # --- Sparkle auto-update ---
+        # Moonlid: no SUFeedURL and no SUPublicEDKey, and the updater is never
+        # started (AppDelegate.init), so no MeowDisplay or OpenDisplay build
+        # can ever be offered or accepted as an update to this fork.
+        SUEnableAutomaticChecks: false
+        # Check the EdDSA signature before extracting an update, and only
+        # accept an appcast/release notes signed with that key (a compromised
+        # feed host can't redirect users elsewhere). generate_appcast signs
+        # the feed when it sees these keys in the archived app.
+        SUVerifyUpdateBeforeExtraction: true
+        SURequireSignedFeed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac
+        PRODUCT_NAME: Moonlid
+        BUNDLE_DISPLAY_NAME: Moonlid
+        SWIFT_OBJC_BRIDGING_HEADER: Mac/OpenSidecarMac-Bridging-Header.h
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Mac/OpenSidecarMac.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        # Local dev builds get their own identity: TCC keys permission
+        # grants by bundle ID + code signature, so a Debug build sharing
+        # the release bundle ID knocks out the release app's Screen
+        # Recording/Accessibility grants every time the binary changes.
+        # PRODUCT_NAME (not BUNDLE_DISPLAY_NAME) is what the permission
+        # lists show, so the Debug build must override it to appear as its
+        # own row instead of a second, indistinguishable "Moonlid".
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac.debug
+          PRODUCT_NAME: Moonlid Dev
+          BUNDLE_DISPLAY_NAME: Moonlid Dev
+          # No debug-dylib stub: with it every Debug build's main executable is the same tiny
+          # stub with one fixed UUID, and macOS Local Network privacy keys its grants by the
+          # main executable's UUID (TN3179). A shared, unchanging UUID left the grant unmatched,
+          # so outgoing connections to devices failed silently ("Local network prohibited").
+          ENABLE_DEBUG_DYLIB: NO
+          # Same moon as Release with a Signal-blue dot instead of the ember one,
+          # so the dev build is obvious in the Dock, cmd-tab and permission lists.
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
+  # Skydive Remote: the recovery helper, a command-line tool embedded in the Mac app
+  # (see MacRecoveryAgent/main.swift and SkydiveKit's RecoveryAgent).
+  SkydiveRecoveryAgent:
+    type: tool
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - MacRecoveryAgent
+    dependencies:
+      - package: SkydiveKit
+        product: SkydiveCore
+      - package: SkydiveKit
+        product: SkydiveMac
+    settings:
+      base:
+        PRODUCT_NAME: SkydiveRecoveryAgent
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac.recovery
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+  # The standalone receiver app (issues #82/#17/#241): a spare Mac as a
+  # display. Deliberately its own bundle with a much lower deployment target
+  # than the sender, which is pinned to 14 by its capture stack. Everything
+  # under Shared/ and the files listed from Mac/ must therefore compile at
+  # this floor; keep this the oldest macOS the receiver path supports.
+  OpenSidecarMacReceiver:
+    type: application
+    platform: macOS
+    deploymentTarget: "12.0"
+    sources:
+      - MacReceiver
+      - Shared
+      - Mac/Log.swift
+      - Mac/LogPolicies.swift
+      - Mac/CheckForUpdatesView.swift
+      - Mac/NativeSearchField.swift
+    dependencies:
+      - package: Sparkle
+      - package: SwiftCertificates
+        product: X509
+      - package: SwiftASN1
+        product: SwiftASN1
+    info:
+      path: MacReceiver/Info.plist
+      properties:
+        NSPrincipalClass: NSApplication
+        CFBundleDisplayName: $(BUNDLE_DISPLAY_NAME)
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSLocalNetworkUsageDescription: Moonlid Receiver advertises itself on the local network so another Mac can connect and use this Mac as a display.
+        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp"]
+        LSApplicationCategoryType: public.app-category.utilities
+        # Sparkle: as the sender above, no feed, no key and an unstarted
+        # updater (OpenSidecarMacReceiverApp), so it never updates from upstream.
+        SUEnableAutomaticChecks: false
+        SUVerifyUpdateBeforeExtraction: true
+        SURequireSignedFeed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac.receiver
+        PRODUCT_NAME: Moonlid Receiver
+        BUNDLE_DISPLAY_NAME: Moonlid Receiver
+        # Log.swift's file locking helpers live in the C bridging header.
+        SWIFT_OBJC_BRIDGING_HEADER: Mac/OpenSidecarMac-Bridging-Header.h
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: MacReceiver/OpenSidecarMacReceiver.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac.receiver.debug
+          PRODUCT_NAME: Moonlid Receiver Dev
+          BUNDLE_DISPLAY_NAME: Moonlid Receiver Dev
+          ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
+  OpenSidecarMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - MacTests
+      - Mac/DisplayArrangement.swift
+      - Mac/ExtendPhysicalSize.swift
+      - Mac/CoalescingFetch.swift
+      - Mac/MissionControlMonitor.swift
+      - Shared/StagePeekDockLayout.swift
+      - Mac/OriginRestore.swift
+      - Mac/InputRouting.swift
+      - Mac/SmartTouchTargetClassifier.swift
+      - Mac/TextCaretFollower.swift
+      - Mac/CursorWirePosition.swift
+      - MacReceiver/ReceiverWindowLifecycle.swift
+      - MacReceiver/ReceiverSettingsCategory.swift
+      - MacReceiver/ReceiverInputForwarding.swift
+      - MacReceiver/ReceiverOwnership.swift
+      - Shared/ReceiverRoleConfiguration.swift
+      - Mac/MacAppRole.swift
+      - Mac/SecurityPanelPlacement.swift
+      - Mac/LoginSession.swift
+      - Shared/ReceiverGesture.swift
+      - Mac/Log.swift
+      - Mac/LogPolicies.swift
+      - Mac/CaptureLifecycle.swift
+      - Mac/TransportSafety.swift
+      - Mac/MacSenderPipelineState.swift
+      - Mac/MacSenderStatusSink.swift
+      - Mac/MacSenderVideoEncoder.swift
+      - Mac/SenderTransport.swift
+      - Mac/MacSenderTransportController.swift
+      # QUIC transport (PROTOCOL.md §8): the controller and StreamReceiver
+      # above reference these directly.
+      - Mac/QUICTransportSession.swift
+      - Mac/TransportProtocolSelection.swift
+      - Mac/TailscaleDiscovery.swift
+      - Mac/StartupHandoffPolicy.swift
+      - Shared/QUICTransportProtocol.swift
+      - Shared/QUICReceiverSession.swift
+      - Mac/AutoConnectPolicy.swift
+      - Mac/KnownDeviceTargetPolicy.swift
+      - Mac/ReconnectPolicy.swift
+      - Mac/AuthenticatedSessionState.swift
+      - Mac/SenderSessionAuthorization.swift
+      - Mac/CaptureOwnership.swift
+      - Mac/CanonicalRuntimeStatus.swift
+      - Mac/PendingConnectPolicy.swift
+      - Mac/KeepMacAvailable.swift
+      - Mac/ClosedLidAvailability.swift
+      - Mac/SettingsCategory.swift
+      - Mac/ForgetDeviceAction.swift
+      - Mac/ReceiverInputAuthorizationStore.swift
+      - Mac/InputControlConsent.swift
+      - Mac/RouteOverrides.swift
+      - Mac/WakeInspector.swift
+      - Mac/AppPresentation.swift
+      - Mac/StartAtLoginPolicy.swift
+      - Mac/MirrorDisplaySelection.swift
+      - Mac/DisplayModeAssignment.swift
+      - Mac/DisplayHealth.swift
+      - Mac/HiDPIEnforcementBackoff.swift
+      - Mac/ListenerRetryBackoff.swift
+      - Mac/RouteArbitration.swift
+      - Mac/ExplicitConnectAdmission.swift
+      - Shared/WakeConnectAttempt.swift
+      - Shared/ConnectionRoute.swift
+      - Shared/ConnectionPathDescription.swift
+      - Shared/ConnectionPathEvidence+NWPath.swift
+      - Shared/HostToHostCableInterfaces.swift
+      - Shared/CableCandidateSelection.swift
+      - Shared/RemoteEndpointStore.swift
+      - Shared/RemoteEndpointValidation.swift
+      - Shared/RemoteConnectRequestPolicy.swift
+      - Shared/SessionInvitation.swift
+      - Shared/MacSessionDiscovery.swift
+      - Shared/PickerSelection.swift
+      - Shared/SessionStabilizationPolicy.swift
+      - Shared/WakeOnLAN.swift
+      - Shared/StreamListenerRestartState.swift
+      - Shared/ReceiverSessionState.swift
+      - Shared/DisplayState.swift
+      - Shared/LogSnapshot.swift
+      - Shared/LogRedaction.swift
+      - Shared/Protocol.swift
+      - Shared/WindowWorkspace.swift
+      - Shared/EdgeAutoPan.swift
+      - Shared/WhatsNew.swift
+      - Shared/WorkspaceFloats.swift
+      - Mac/WindowCatalog.swift
+      - Mac/WindowWorkspaceTargeting.swift
+      - Mac/WindowWorkspaceEngine.swift
+      - Mac/StageManagerSwitch.swift
+      - Mac/StageManagerShortcutInstaller.swift
+      - Mac/StageManagerController.swift
+      - Shared/KnownDeviceCleanup.swift
+      - Shared/ScreenAwakePolicy.swift
+      - Mac/StageStripAccess.swift
+      - Mac/LocalNetworkAccess.swift
+      - Mac/DiscoveryBrowserStateLog.swift
+      - Mac/PrivacyShieldPolicy.swift
+      - Mac/ConsentInputPolicy.swift
+      - Mac/MacScreenLock.swift
+      - Mac/WindowBrowserService.swift
+      - Mac/DisplayActionPolicy.swift
+      - Mac/DisplayIdentifyOverlay.swift
+      - Mac/RemoteFileBrowser.swift
+      - Mac/RemoteFileTransfers.swift
+      - Mac/RemoteFilesAuthorization.swift
+      - Mac/AppMenuReader.swift
+      - Mac/WindowCloser.swift
+      - Mac/WindowFrameSetter.swift
+      - Mac/ClipboardHub.swift
+      # Mac-side input revocation end to end (MacSenderInputRevocationTests):
+      # the real MacSender and InputInjector, plus what MacSender links.
+      - Mac/MacSender.swift
+      # Bounds for the display a receiver's hello describes (MacSender's hello handler).
+      - Mac/PeerDisplayBounds.swift
+      - Mac/MacLockPrivacy.swift
+      - Shared/MacLockWire.swift
+      - Shared/LockScreenFlow.swift
+      - Mac/LockScreenControl.swift
+      - Mac/DisplayCaptureSettings.swift
+      - Mac/StreamingRestartLedger.swift
+      - Mac/ShareableContentBroker.swift
+      - Mac/InputInjector.swift
+      - Mac/AudioCaptureEncoder.swift
+      - Mac/InteractiveWakePromotion.swift
+      - Mac/SystemGestureInvoker.swift
+      - Mac/Usbmux.swift
+      - Mac/VirtualDisplay.swift
+      - Mac/PowerLifecycleLogger.swift
+      - Mac/TestPatternWindow.swift
+      - Shared/MirrorUnavailableOfferPolicy.swift
+      - Shared/ReceiverPanelPresentation.swift
+      - Shared/ReceiverPictureInPicture.swift
+      - Shared/ReceiverSessionPresentation.swift
+      - Shared/ReceiverSessionActions.swift
+      - Shared/SessionCoverPolicy.swift
+      - Shared/LockMacFlow.swift
+      - Shared/DisplayStabilityTracker.swift
+      - Shared/AudioMediaFrame.swift
+      - Shared/ReceiverFramePipeline.swift
+      - Shared/ReceiverVideoDecoder.swift
+      - Shared/ReceiverVideoPresenter.swift
+      - Shared/ReceiverAudioPresenter.swift
+      - Shared/PCMPlaybackEngine.swift
+      # Receiver Swift6-B1: StreamReceiver itself, plus the full dependency
+      # closure `ReceiverUISinkTests` needs to construct a real one
+      # (StreamReceiver.init touches all of these).
+      - Shared/StreamReceiver.swift
+      - Shared/WorkspaceClient.swift
+      - Shared/RemoteFiles.swift
+      - Shared/RemoteFilesActions.swift
+      - Shared/ClipboardClient.swift
+      - Shared/RemoteTransferQueue.swift
+      - Shared/ControlChunks.swift
+      - Shared/AppMenu.swift
+      - Shared/WorkspaceBrowse.swift
+      - Shared/WorkspaceAppOpening.swift
+      - Shared/PaneLabelInteraction.swift
+      - Shared/ReceiverVideoTelemetry.swift
+      - Shared/ReceiverPresentationTimingState.swift
+      - Shared/ReceiverUISink.swift
+      - Shared/ReceiverPipelineActor.swift
+      - Shared/ReceiverAudioDecoder.swift
+      - Shared/TrustStore.swift
+      - Shared/PairedMacUserName.swift
+      - Shared/PinSnapshotState.swift
+      - Shared/TLSConfigurator.swift
+      - Shared/RemoteKnock.swift
+      - Shared/RemoteKnockOutcomes.swift
+      - Shared/RemoteRecoveryPolicy.swift
+      - Shared/TailnetEndpointFilter.swift
+      - Shared/TailnetInterfaces.swift
+      - Shared/RemoteEndpointsWire.swift
+      - Shared/AutomaticRemoteEndpointStore.swift
+      - Shared/AutomaticRemoteRoutes.swift
+      - Shared/PairingNetwork.swift
+      - Shared/PreAuthSlots.swift
+      - Shared/LocalOwnerAuthenticator.swift
+      - Shared/AppStore.swift
+      - Shared/AppVersion.swift
+      - Shared/ProjectLinks.swift
+      - Shared/RemoteViewport.swift
+      - Shared/ReceiverPanelGeometry.swift
+      - Shared/PointerGestureEngine.swift
+      - Shared/ScrollMomentum.swift
+      - Shared/CursorPresentationPacer.swift
+      - Shared/OffscreenCursorLocator.swift
+      - Shared/DisplayOverviewModel.swift
+      - Shared/OverviewCamera.swift
+      - Shared/DisplayArrangementLayout.swift
+      - Shared/OverviewInteraction.swift
+      - Shared/DisplayArrangementEdit.swift
+      - Mac/DisplayArrangementService.swift
+      - Shared/KeyboardEditPlanner.swift
+      - Shared/TypedTextEcho.swift
+      - Shared/LockScreenKeyboard.swift
+      - Shared/TextCaretWire.swift
+      - Shared/ControlProfile.swift
+      - Shared/StagePeek.swift
+      - Shared/SpatialOverview.swift
+      - Shared/UnifiedClipboard.swift
+      - Shared/ControlInteraction.swift
+      - Shared/ControlTrayGeometry.swift
+      - Shared/ControlFoldGeometry.swift
+      - Shared/PadControlLayout.swift
+      - Shared/ReceiverLayoutClass.swift
+      - Shared/CustomControlLayout.swift
+      - Shared/LocalCalculator.swift
+      - Shared/LocalCalculatorPlacement.swift
+      - Shared/ControlRearrangement.swift
+      - Shared/CalculatorExpression.swift
+      - Shared/CalculatorSmartAnswers.swift
+      - Shared/CalculatorKeypad.swift
+      - Shared/MobileSettingsCategory.swift
+      # iOS Demo Mode boundary (Foundation only, no UIKit).
+      - iOS/DemoSession.swift
+      - iOS/DemoDesktop.swift
+      # iPhone/iPad Remote Access setup and status wording (Foundation only).
+      - iOS/RemoteAccessGuidance.swift
+      # One-tap actions and sequences (Foundation only): their input isolation is tested.
+      - iOS/OneTapActionRunner.swift
+      - Shared/MobileSettingsSearch.swift
+      - Shared/CustomLayoutSharing.swift
+      - Shared/ReceiverInputPrompt.swift
+      - Shared/ArrowKeyNavigation.swift
+      - Shared/Pairing.swift
+      - Shared/PairingPromptModel.swift
+      - Shared/RemotePairing.swift
+      - Shared/PairingSession.swift
+      - Shared/StreamingProfile.swift
+      - Shared/StreamingPriority.swift
+      - Shared/StreamingMode.swift
+      - Shared/CatMode.swift
+      - Shared/ExtendDisplayShape.swift
+      - Shared/DecodeCeiling.swift
+      - Shared/EncoderCapability.swift
+      - Shared/CodecCapability.swift
+      - Shared/ReceiverMaxFPS.swift
+      - Shared/FrameRateLimiter.swift
+      # Streaming diagnostics (#123): MacSender, StreamReceiver, the
+      # presenter and the workspace engine above all record into these.
+      - Shared/StreamDiagnosticsMetrics.swift
+      - Shared/StreamDiagnosticsCore.swift
+      - Shared/StreamDiagnosticsResources.swift
+      - Shared/StreamDiagnosticsWire.swift
+      - Shared/StreamDiagnosticsClassifier.swift
+      - Shared/StreamDiagnosticsExport.swift
+      - Shared/StreamDiagnosticsPresentation.swift
+      - Shared/RefreshNegotiation.swift
+      - Shared/NetworkCost.swift
+      - Shared/AdaptiveStreamingModel.swift
+      - Shared/AdaptiveStreamingController.swift
+      # Adaptive Automatic phase 2 wiring (#123): MacSender and StreamReceiver use these.
+      - Shared/AdaptiveStreamingWiring.swift
+      - Mac/AdaptiveStreamingSession.swift
+      - Shared/StreamDiagnosticsColour.swift
+      # Bounded numbers from a peer (#123): the wiring and diagnostics parsers.
+      - Shared/PeerNumber.swift
+      # Performance Lab (#123): model, fixture schedule, frame-ID reader,
+      # run controller and the synthetic self-test.
+      - Shared/PerformanceLabFrameID.swift
+      - Shared/PerformanceLabFrameIDProbe.swift
+      - Shared/PerformanceLabWorkload.swift
+      - Shared/PerformanceLabScenario.swift
+      - Shared/PerformanceLabRun.swift
+      - Mac/PerformanceLabRunController.swift
+      - Mac/PerformanceLabSynthetic.swift
+    dependencies:
+      # Receiver Swift6-B1: TrustStore.swift (added above for
+      # ReceiverUISinkTests' real StreamReceiver) needs the same
+      # certificate/ASN.1 packages `OpenSidecarMac` links.
+      - package: SwiftCertificates
+        product: X509
+      - package: SwiftASN1
+        product: SwiftASN1
+    settings:
+      base:
+        # A hostless test bundle: the sources under test are compiled straight
+        # into it, so there is no app to inject into and nothing to load from.
+        TEST_HOST: ""
+        BUNDLE_LOADER: ""
+        # Without this the bundle has no Info.plist and code signing refuses to
+        # run, which fails the build before a single test executes.
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_OBJC_BRIDGING_HEADER: Mac/OpenSidecarMac-Bridging-Header.h
+  OpenSidecariOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.4"
+    sources:
+      - iOS
+      - Shared
+      # The App Store privacy manifest must land in Copy Bundle Resources.
+      # Current XcodeGen already puts an unknown `.xcprivacy` there, but
+      # 2.40.0 put it in no build phase at all, so say it explicitly (the
+      # `iOS` entry above and this one resolve to a single build file).
+      - path: iOS/PrivacyInfo.xcprivacy
+        buildPhase: resources
+    dependencies:
+      - package: SwiftCertificates
+        product: X509
+      - package: SwiftASN1
+        product: SwiftASN1
+      - package: SkydiveKit
+        product: SkydiveCore
+      - package: SkydiveKit
+        product: SkydivePhone
+      - package: SkydiveKit
+        product: SkydiveTrayUI
+    info:
+      path: iOS/Info.plist
+      properties:
+        NSMicrophoneUsageDescription: Live speech sends what you say into the Mac's virtual microphone while you hold to talk or turn hands-free on. Nothing is recorded or kept.
+        CFBundleDisplayName: Moonlid
+        # Shown by some system UI (e.g. the menu bar when the iPad app runs on a Mac). Not an
+        # identity: the bundle ID, executable (OpenSidecariOS), keychain and settings are unchanged.
+        CFBundleName: Moonlid
+        CFBundleIconName: AppIcon
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        # Opts the iPad out of Split View/Slide Over/Stage Manager resizing:
+        # the receiver surface assumes it owns the whole screen (safe-area,
+        # notch and tray geometry). Apple has deprecated this key; dropping it
+        # means supporting arbitrary window sizes, which is its own change.
+        # TODO: remove once the receiver surface handles resizable windows.
+        UIRequiresFullScreen: true
+        # Mouse and trackpad clicks arrive as pointer touches (hover, right click, scroll): HID-B.
+        UIApplicationSupportsIndirectInputEvents: true
+        # Lets display links run above 60 Hz on ProMotion iPhones, as they already do on iPad
+        # Pro: the Mac cursor is drawn on the display's refresh (CursorPresentationPacer).
+        CADisableMinimumFrameDurationOnPhone: true
+        NSLocalNetworkUsageDescription: Moonlid advertises itself on the local network so your Mac can connect over Wi-Fi.
+        NSFaceIDUsageDescription: Moonlid asks for Face ID or your passcode to confirm that you want to trust a new device.
+        # Save to Device: photos and videos from the Mac go to Photos (add only, never read).
+        NSPhotoLibraryAddUsageDescription: Moonlid saves the photos and videos you copy from your Mac to your photo library.
+        # Other saved files land in Files ▸ On My iPhone/iPad ▸ Moonlid ▸ Downloads.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # Export compliance, as declared in App Store Connect: the app uses
+        # only standard, exempt encryption (TLS and pairing through Apple's
+        # frameworks), so no non-exempt encryption. It does not mean the app
+        # has no cryptography. Revisit if the cryptography ever changes.
+        ITSAppUsesNonExemptEncryption: false
+        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp"]
+        # "Audio, AirPlay, and Picture in Picture": required for the receiver's
+        # Picture in Picture window to keep showing the stream in the background.
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortraitUpsideDown
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  # Demo Mode smoke path for App Review (launch, Try the Demo, Settings, exit).
+  OpenSidecariOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "16.4"
+    sources:
+      - iOSUITests
+    dependencies:
+      - target: OpenSidecariOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.ios.uitests

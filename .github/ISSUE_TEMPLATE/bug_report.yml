@@ -1,0 +1,34 @@
+name: Bug report
+description: Something in Moonlid on the Mac or iPhone doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Moonlid is a personal fork of MeowDisplay. Please report Moonlid problems here, not to MeowDisplay or OpenDisplay.
+        Don't paste pairing codes, tokens or anything from your keychain.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Moonlid on the Mac...
+        2. On the iPhone...
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Moonlid build or commit, macOS version and Mac model, iOS version and iPhone model.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines from ~/Library/Logs/Moonlid (check them for anything private first).
+      render: text
