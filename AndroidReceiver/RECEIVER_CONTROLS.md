@@ -3,7 +3,7 @@
 Implementation rows updated for 2.0 on 2026-11-02 against `dev`. The
 Verification section below preserves its earlier test-run record; this edit
 does not claim new device testing. Android 2.0 is on Google Play, requires
-Android 10+ and Mac 2.0 or later, and has no USB transport. See [PARITY.md](../PARITY.md).
+Android 10+ and Mac 2.0 or later, and has no USB transport.
 
 
 The Android receiver's controls, input and adaptive layout are a port of the
@@ -104,8 +104,8 @@ other means, or a documented platform difference. **Gap** = not on Android yet.
 | Haptics | Adapted | Android feedback constants |
 | Cursor sprite and position under zoom; video-off surface and grid | Ported | |
 | Audio: AAC/PCM, iOS continuous scheduling, preroll, re-anchor, overflow, Delay Audio | Ported | Planner unit-tested; audible playback not verified (physical QA) |
-| Negative A/V offset (delay video) | Ported | Existing physical-device verification recorded in PARITY.md |
-| Picture in Picture | Adapted | Android system PiP; existing physical-device verification recorded in PARITY.md |
+| Negative A/V offset (delay video) | Ported |  |
+| Picture in Picture | Adapted | Android system PiP |
 | Display controls (Mirror/Extend request, video on/off, Mirror display, Extend shape, max FPS, streaming profile) | Ported | Capability-gated controls in Display; Audio Resync is also implemented. Source-inspected |
 | Localization | Gap | English only |
 
@@ -125,46 +125,3 @@ other means, or a documented platform difference. **Gap** = not on Android yet.
   screenshots and SwangleShader is too slow for the 9 s auto-hide window.
 - Not verified: anything physical (real latency, multi-finger feel, stylus
   angles, audio output, haptics, TalkBack, OEM foldables), and a real Mac.
-
-## Physical QA checklist (Android)
-
-Mac sender from this branch; one Android phone, one tablet, one foldable if
-available; same Wi-Fi.
-
-1. **Pair and connect.** Pair from the phone, connect from the Mac: video
-   appears, the controls show View Only behavior (no tray), touches do
-   nothing on the Mac and the Request Control prompt appears.
-2. **Grant.** Request Control → allow on the Mac: the tray appears (phone) or
-   the radial clusters (tablet). Revoke on the Mac: input stops at once,
-   nothing stays held (type on the Mac: lower case).
-3. **Direct Touch.** Tap, double-tap a word, drag a window, two-finger tap
-   for right-click, two-finger scroll fast and slow (momentum), natural
-   direction per axis in Settings.
-4. **Trackpad.** Switch mode: relative cursor, sensitivity slider, tap-hold
-   drag; the cursor never jumps to the finger.
-5. **Smart Touch.** One-finger swipe in Safari scrolls; hold a title bar
-   (tick) then drag the window.
-6. **System gestures.** Three-finger swipes (Mission Control, Exposé,
-   Spaces), three-finger tap (Spotlight), four/five-finger pinch/spread.
-7. **Local view.** Pinch to 8×, pan, two-finger double tap reset/restore;
-   check the cursor and clicks land on the right place while zoomed.
-8. **Chords.** Tap ⌘ (latch, palette), tap Copy; hold ⌥ and slide onto a
-   key; ⌘ latched + software keyboard C → ⌘C. Function Tray: zoom, Undo,
-   Redo, Return.
-9. **Keyboard.** Software keyboard text, accents, emoji, Backspace hold,
-   Return; physical keyboard: arrows, Esc, Tab, ⌘C/⌘V, Ctrl shortcuts.
-10. **Stylus** (if available): strokes with pressure in a drawing app, hover.
-11. **Never stuck.** Hold a modifier or drag, then: background the app,
-    rotate, fold, open Settings, lose Wi-Fi. Nothing stays held on the Mac.
-    Back on the live screen backgrounds the app and the session resumes.
-12. **Adaptive.** Rotate both ways; split-screen and resize (the Mac display
-    must NOT rebuild); fold/unfold (compact ↔ radial, display rebuilt once).
-13. **Tablet layouts.** Strip, Overlay, Custom; edges, size, hints, Wheel;
-    share a layout to an iPad and import one from it.
-14. **Auto-hide.** Controls retreat after 9 s idle and return on touch.
-15. **Audio.** Audio on: clean sound, no robotic artefacts; Delay Audio
-    shifts it; audio off/on and a network blip recover.
-16. **Accessibility.** TalkBack reads every control with its state; with
-    TalkBack on, multi-finger gestures don't fire.
-17. **Reconnect.** Kill and relaunch the app: View Only again, no grant
-    carried over.

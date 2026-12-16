@@ -323,7 +323,7 @@ holding the old one is refused, never pointed at the new one.
   and neither is an app-modal alert that isn't over its window: open Stage
   Peek, where each is listed as a window of the same app ("Open", "Save" or
   untitled), and show or float it to answer it. Only the front-most of nested
-  sheets is drawn. See RESEARCH_TEMPORARY_DIALOGS.md.
+  sheets is drawn.
 
 ## Turning it off
 

@@ -13,8 +13,7 @@ How MeowDisplay actually secures a connection, and what it stores. This
 describes the current implementation (`Shared/TLSConfigurator.swift`,
 `Shared/TrustStore.swift`, `Shared/Pairing.swift`,
 `Shared/PairingSession.swift`) — see [PROTOCOL.md](PROTOCOL.md) for the wire
-handshake and the README's
-[Security](README.md#security) section for a shorter version, and
+handshake, [Privacy](PRIVACY.md) for a summary, and
 [ARCHITECTURE.md](ARCHITECTURE.md) for where these pieces sit in the app.
 
 ## Transport encryption
@@ -424,13 +423,7 @@ relays the picture and the keys; macOS's login window checks the password. Code:
 
 ## What this doesn't claim
 
-This document describes what's implemented, not a completed third-party
-audit. A broader pre-release security review is tracked as part of the
-release roadmap (see the README's [Roadmap](README.md#roadmap)). MeowDisplay
-does not claim to be "unhackable," "perfectly secure," or immune to attacks
-against your device itself (e.g. a compromised OS, a physically accessed
-unlocked device, or a compromised Tailscale account) — the guarantees above
-are specifically about the pairing and transport model.
+These guarantees cover the pairing and transport model. They assume you control your devices and accounts. This document describes the implementation and does not certify a third-party security audit.
 
 ## Reporting a vulnerability
 

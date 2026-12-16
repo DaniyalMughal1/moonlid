@@ -1,31 +1,8 @@
-# MeowDisplay terminology and copy guide
+# Receiver terminology
 
-One vocabulary for the Mac app, Mac Receiver, iPhone/iPad and Android apps, the
-website and the docs. Short, plain sentences that tell people what to do.
-
-Tagline: **Mac Everywhere, On Whatever Display**. It appears under About and in
-the README, never on a home screen.
-
-Control and settings parity by platform: [RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md).
-
-**Marketing / public docs:** Don't use **“Windows”** as a standalone feature
-headline; it can be confused with the Microsoft Windows operating system.
-Explain it as **“Mac windows”**, **“Window view”**, or **“Choose the Mac
-windows you want”** instead. In app UI, the existing **Windows** mode label
-remains unchanged until an explicitly reviewed product-copy change; do not
-rename wire values, settings keys or UI-test identifiers. This capability
-is unrelated to a Windows OS port (unplanned idea #84).
-
-MeowDisplay's product scope is [personal-first](PRODUCT_SCOPE.md):
-professional/commercial use is welcome, while enterprise remote
-administration, hosted accounts/relays, Windows and Linux ports are not
-planned work. An idea discussed in an issue is not a delivery promise.
+Internal names inherited from MeowDisplay are listed here for contributors working on the streaming and control code. The public Mac and iPhone apps are called Moonlid.
 
 ## Canonical names
-
-Title Case in labels, buttons and headings; the lowercase form in running
-sentences where one is shown. Where an app differs today, the
-[inconsistencies](#inconsistencies-found-and-fixed) list says what changed.
 
 ### Basics
 
@@ -159,68 +136,3 @@ What each app calls the same thing today. A blank row is not an inconsistency.
 | Ask for control | Input Requests (policy), Always Allow Requests | Request Control (Settings and on screen) | Request Control (Settings and on screen) | Request Control (title bar) |
 | Display Mode setting | Display Mode | Display Mode | Display Mode | Display Mode |
 | Help page | — | About | Help | — |
-
-
-## Inconsistencies found and fixed
-
-Found by reading the string literals in `iOS/`, `Shared/`, `MacReceiver/` and
-`AndroidReceiver/` (2026-10-29), reviewed with the product owner, then applied
-in code, tests and docs (2026-10-29). **Outcome** is one of: **Done** (applied
-as proposed), **Changed** (applied, but the decision differs from the proposal),
-**Kept** (the difference is deliberate) or **Already done** (fixed earlier).
-Three rows changed on review: the permission to interact with the Mac is
-**Request Control** everywhere, not Request Input (rows 1, 28, 30).
-
-The "differs" column records the wording before the change; line numbers refer
-to the code at that time. Bare Swift file names are under `iOS/`; bare Kotlin
-files are under
-`AndroidReceiver/app/src/main/kotlin/com/raisecaterror/meowdisplay/android/`
-(`receiver/`, `ui/`, `receiver/workspace/`).
-
-| # | Concept | Where it differed (file:line, text) | Canonical | Outcome |
-| --- | --- | --- | --- | --- |
-| 1 | Asking the Mac for control | `iOS/ReceiverSettings.swift:623` "Request Control"; `MacReceiver/ReceiverInputController.swift:270` "Request Control"; `MacReceiver/ReceiverInputForwarding.swift:429-434` "Requesting Control…", "Control Declined", "Control Not Available", "Control Allowed", "Control Paused"; `Shared/Protocol.swift:428-432` "Allowed for this session", "Not allowed", "Requests disabled by Mac"; vs `iOS/OpenSidecarPhoneApp.swift:4528` and `ReceiverScreen.kt:459` "Request Input" | **Request Control**, **Requesting Control…**, **Control Allowed**, **Control Declined**, **Control Not Available**. **Controlling** and **Paused** stay as the Mac Receiver's active states | Changed. The proposal was Request Input; the decision is Request Control. Also changed: the iOS and Android on-screen prompt (Enable Input and Request Input both read Request Control; Input Enabled reads Control Allowed), the accessibility hint, Request Control Automatically, the demo controls, Android's Input page status lines and the Mac Receiver's "Control Paused" (now Paused) |
-| 2 | The setting for Direct Touch / Trackpad | `ReceiverSettings.kt:160` "Touch Mode"; iOS `ReceiverSettings.swift:645,670` "Input Mode" | **Input Mode** | Done |
-| 3 | Trackpad speed | `ReceiverSettings.kt:163` "Trackpad Speed"; iOS "Trackpad Sensitivity" | **Trackpad Sensitivity** | Done |
-| 4 | Scroll direction (same preference, on = natural) | iOS `ReceiverSettings.swift:697,699` "Invert Vertical Scrolling" / "Invert Horizontal Scrolling"; Android `ReceiverSettings.kt:188-189` "Natural Vertical Scrolling" / "Natural Horizontal Scrolling" | **Natural Vertical Scrolling** / **Natural Horizontal Scrolling** | Done. Checked first: `ScrollDirectionPolicy` is the same on both platforms (the gesture pipeline delivers natural deltas; on passes them through, off flips that axis) and both default to on, so on is natural scrolling on iOS too. The stored keys `invertVerticalScroll` and `invertHorizontalScroll` are unchanged |
-| 5 | The main tray | iOS "Show Control Tray", "Collapse Control Tray", "Auto-hide Control Trays", header "Main Controls", note "Main Tray", editor section "Main Tray"; Android "Main Tray", "Show Controls", "Collapse to Settings Button", "Auto-hide" | **Control Tray** for the section and toggles; "Main Controls" stays only for the iPad Strip and Overlay edge pickers | Done |
-| 6 | Keyboard button | iOS "Show Keyboard Button"; Android "Keyboard Button" | **Show Keyboard Button** | Done |
-| 7 | Tray profile pickers | iOS "Active Profile", "Function Profile"; Android "Profile" (twice) | **Control Profile** and **Function Profile** | Done |
-| 8 | Landscape side | iOS "Landscape Tray Side"; Android "Landscape Side" | **Landscape Tray Side** | Done |
-| 9 | Function tray position | iOS "Function Tray Position"; Android "Position" | **Function Tray Position** | Done |
-| 10 | Palette style | iOS "Palette Style"; Android "Palette" | **Palette Style** | Done |
-| 11 | Control hints | iOS "Show Control Hints"; Android "Control Hints (Strip)" | **Show Control Hints**, with the note "Hints appear on the Strip layout only." on Android | Done |
-| 12 | Surface grid | iOS "Show Surface Grid"; Android "Surface Grid When Video Is Off" | **Show Surface Grid**, note "Shown while Video is off." | Done |
-| 13 | Local View Navigation | iOS "Allow Local View Navigation"; Android "Local View Navigation" | **Allow Local View Navigation** | Done |
-| 14 | Pinch and rotate pickers | iOS "Pinch / Zoom", "Rotation"; Android "Pinch", "Rotate" | **Pinch / Zoom**, **Rotation** | Done |
-| 15 | Mac audio toggle | iOS and Mac Receiver "Audio"; Android "Mac Audio" | **Audio** | Done |
-| 16 | Notch / cutout | iOS "Avoid Notch"; Android "Avoid Cutouts" (same preference, `avoidNotch`) | Keep both: Android phones have punch-hole cameras, not notches | Kept |
-| 17 | Performance overlay | iOS "Performance overlay", "Metal renderer (experimental)"; Android and Mac Receiver "Performance Overlay" | **Performance Overlay**, **Metal Renderer** with an Experimental badge (the same orange badge Smart Touch uses) | Done |
-| 18 | Connection log | iOS "Connection log"; Android "Share Connection Log"; Mac Receiver "Reveal Log Files in Finder" | Name the object **Connection Log** everywhere; verbs may differ (Share, Reveal) | Done. iOS, its screen title and search entry; Mac Receiver button "Reveal Connection Log in Finder" and its search entry. The Mac app keeps its own "Reveal Log Files in Finder" |
-| 19 | Display Mode setting | iOS "Display Mode"; Android "What This Device Shows"; Mac Receiver picker "Mode" | **Display Mode** | Done |
-| 20 | Window view vs Window mode in app copy | iOS and Android "Used in Window mode."; "Switch to Window view?" | **Used in Window view.** "Window mode" stays in docs | Done |
-| 21 | The whole-screen side of Window view | "Full Desktop" on the Stage Peek card; "Whole display:" on the overview | **Full Desktop:** as the overview label | Done |
-| 22 | Tile menu casing | iOS Title Case; Android sentence case | Title Case, as iOS | Done (Android menu and the emulator smoke test that taps "Remove Tile") |
-| 23 | View Only spelling | "view-only", "view only" in Picture in Picture notes and the Android home summary | **View Only**; Picture in Picture note: "It shows your Mac; control stays in MeowDisplay." | Done |
-| 24 | Android home summary | "Mirroring a display", "Extended desktop", "Showing Mac windows" | **Mirror**, **Extend**, **Windows**, joined with **View Only** or **Controlling** ("Mirror · View Only") | Done |
-| 25 | Picture in Picture | Android "picture-in-picture" | **Picture in Picture** | Done |
-| 26 | Settings and Help names | Android page title "Help & About"; the Natural Touch hint said "Settings & Help > Input" | Android page **Help**; hint: "go to Settings → Input" on both platforms | Done |
-| 27 | Touch help is out of date | `iOS/ReceiverSettings.swift` "Touch: tap to click, drag to drag, two-finger pan to scroll." | "Touch: tap to click, swipe to scroll, press and move to drag, hold to right-click." | Already done (commit c8d0132) |
-| 28 | Mac Receiver says input isn't sent | `MacReceiver/ReceiverOverviewSettingsView.swift:140` "…there is no input permission to request."; the code comment in `ReceiverSettingsCategory.swift` said the same | "Use Request Control in the video window's title bar to control the other Mac with this Mac's keyboard and trackpad." The section is headed **Control** | Changed. The proposal said Request Input; the decision is Request Control. Caption and code comment fixed |
-| 29 | "Window" means two things on Mac Receiver | `MacReceiver/ReceiverDisplaysSettingsView.swift:71` section "Window" | Section **Video Window** | Done |
-| 30 | Apostrophes and wording | `iOS/OpenSidecarPhoneApp.swift:4531` "isn’t accepting input requests" (curly); `iOS/ReceiverSettings.swift:635` "isn't" (straight); Android "isn't accepting input requests" | One apostrophe style per app, straight `'` (it is what most Apple strings already use, so the curly ones in `iOS/` and `MacReceiver/` were straightened); "control requests" everywhere | Changed. The proposal said "input requests"; the decision is "control requests" |
-| 31 | Connect with order | iOS Mirror, then Extend; Android Extend, then Mirror | Mirror, then Extend | Done |
-| 32 | Mac app casing | Android "Get the Mac App"; iOS "Get the Mac app" | **Get the Mac app** | Done |
-| 33 | Forget | iOS "Forget"; Mac Receiver "Forget…"; Android "Forget This Mac" | **Forget…** in a row that names the Mac (it opens a confirmation); **Forget This Mac** in a menu | Done (iOS row; the confirmation button stays "Forget") |
-| 34 | Jargon in a note | Android "when the Mac says the element under it scrolls" | "Scroll with one finger where the Mac says the area scrolls. Hold a title bar, then drag, to move its window." | Done |
-
-34 rows: 29 done, 3 changed on review (1, 28, 30), 1 kept (16), 1 already done
-(27). Row 4 was done after checking that on means natural scrolling on both
-platforms.
-
-Left alone on purpose: the Mac app's own names **Allow Input** (the master
-switch) and **Input Requests** (the per-device policy). They belong to the Mac
-that answers requests, not to the receivers that make them. If they should read
-"control" too, change them together with the Mac app's Settings search keywords.
-The String Catalogs hold only English, so no translations moved; their keys were
-renamed to match the new wording.

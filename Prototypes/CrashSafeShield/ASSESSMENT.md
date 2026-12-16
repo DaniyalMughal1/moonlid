@@ -99,29 +99,3 @@ the lock after the 3 s watchdog.
   changes. Support load: owners who turn it off in Login Items, and the Accessibility grant.
 - Risk of regression in the main shield: low if the guardian stays additive (the app's cover is
   unchanged and still the primary one).
-
-## 7. Decisions for the owner
-
-1. **Build it at all for 2.0?** Recommended: yes, as an opt-in setting off by default, or defer
-   to 2.1 and keep SECURITY.md's current statement. It closes a real but local-only gap.
-2. **Guardian locks the screen itself?** Needs its own Accessibility grant. Recommended: yes,
-   requested only when the owner turns the setting on; without it the guardian still covers.
-3. **Relaunch the app after a crash (option A's KeepAlive for the app)?** Recommended: no. The
-   guardian already covers; relaunching into a locked state surprises people after a deliberate
-   Force Quit.
-
-## 8. Security review plan
-
-Before anything ships, in order:
-1. Unit tests (exist for the policy core): no uncover path; nonce-checked quit handshake; forged
-   or unknown messages ignored; watchdog.
-2. XPC tests: a client with the wrong signature is refused by the guardian, and the app refuses
-   a guardian with the wrong signature.
-3. Code review of the XPC surface and the unlock path by someone other than the author.
-4. Physical checks with the owner's OK on a disposable desktop, watched on the panel (eyes or
-   camera) and with the window-layer tracer: app `kill -9` while covering; while held after
-   disconnect; Force Quit; normal Quit; guardian `kill -9`; guardian hang; two displays; sleep
-   and wake while covering; display attach and detach while covering; a Sparkle update while
-   covering.
-5. Only after all pass may SECURITY.md describe the shield as surviving an app crash, and then
-   only for the cases checked.

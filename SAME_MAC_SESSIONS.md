@@ -4,21 +4,17 @@ Several people can be logged in to one Mac at once, each running their own
 MeowDisplay. This page records what macOS allows, what MeowDisplay does
 about it, and what still needs two real logged-in accounts to confirm.
 
-**Status:** implemented as an opt-in for discovery and labelling, plus a
-security fix to the sender's input gate. Verified by unit tests and builds
-only. Nothing here has run with two logged-in accounts: a single person
-running two sessions on one Mac is **not** a test of two Macs, and the
-checklist below is the only evidence that counts.
+These settings are opt-in. The session isolation rules below are covered by unit tests.
 
 ## What macOS allows (investigation)
 
 | Question | Finding | Evidence |
 | --- | --- | --- |
 | Can several sender processes coexist across users? | Yes. Each login session runs its own MeowDisplay process with its own Keychain (identity, install id, pins), preferences and privacy (TCC) grants. | Per-user Keychain and defaults are how MeowDisplay already stores everything (`TrustStore`, `UserDefaults.standard`). |
-| Do their listeners conflict? | The Mac-pairing advertisement (`_opendisplay-mac-pair._tcp`) uses a system-assigned port: no conflict. Media is always dialed out by the sender: no conflict. Two listeners use fixed ports: the Remote Access knock (TCP 9003) and Pair over Remote (TCP 9004). Only one session can hold each; the other session's knock listener keeps retrying and its Pair over Remote reports "Couldn't start". The display role (receiver, 9001/9002) is already one per Mac (`UNIFIED_MAC_APP.md`). | `startPairingListener` (no port), `startRemoteConnectRequestListener` (9003), `openRemotePairing` (9004); a second bind on a fixed port fails with "address in use" (measured for the receiver, `UNIFIED_MAC_APP.md`). |
+| Do their listeners conflict? | The Mac-pairing advertisement (`_opendisplay-mac-pair._tcp`) uses a system-assigned port: no conflict. Media is always dialed out by the sender: no conflict. Two listeners use fixed ports: the Remote Access knock (TCP 9003) and Pair over Remote (TCP 9004). Only one session can hold each; the other session's knock listener keeps retrying and its Pair over Remote reports "Couldn't start". The display role (receiver, 9001/9002) is already one per Mac. | `startPairingListener` (no port), `startRemoteConnectRequestListener` (9003), `openRemotePairing` (9004); a second bind on a fixed port fails with "address in use" (measured for the receiver). |
 | Are inactive sessions capturable? | No, by design. A switched-out session has nothing on screen; ScreenCaptureKit stops its stream (reported as `.userStopped`) and the existing recovery path waits, without spending its retry budget, until the session is in front again. MeowDisplay never tries to capture another session. | `MacSender.consoleIsInteractive` / `consoleCanCapture`. Hardware behaviour unverified. |
 | Does authorized remote input reach the intended session? | Only the session on the console has a screen to type into. **Before this change the sender's input gate did not check this.** A receiver still holding control of a switched-out session could keep posting events while someone else used the Mac. Now switching out **ends control**: every session's input grant is revoked (the receiver is told Control is off and resets its own held state), held keys, modifiers, mouse and pointer buttons, pen contact and proximity are released (native magnify/rotate are never injected, as macOS has no API for it; their bookkeeping is reset), a request still waiting on the owner is retired, and no request is granted until the session is back on the console, Always Allow included. The injector also refuses every event while switched out. | `LoginSessionConsole`, `InputInjector.inputIsAllowed`, `SenderController.loginSessionConsoleChanged`, `InputControlRequestRoute`, `MacSender.grantSessionInput`. The releases are posted when macOS reports the switch (`sessionDidResignActive`); whether events posted from a background session reach it is not documented, so checklist rows 4–5 are what confirms nothing stays held. |
-| Do role ownership and permission checks stay isolated? | Yes. The display role's ownership lock is per user (by design, `UNIFIED_MAC_APP.md`); trust, approval policy and input grants are per process and keyed by pinned install ids. Nothing is shared between accounts. | Existing `RolePreferences`, `TrustStore`, `ReceiverOwnershipLock`. |
+| Do role ownership and permission checks stay isolated? | Yes. The display role's ownership lock is per user (by design); trust, approval policy and input grants are per process and keyed by pinned install ids. Nothing is shared between accounts. | Existing `RolePreferences`, `TrustStore`, `ReceiverOwnershipLock`. |
 | Can one receiver choose between the sessions reliably? | Yes, as separate senders: each session has its own install id and pins, so it pairs and connects on its own. What was missing was telling them apart: every session advertised the Mac's name, so receivers saw "Family MacBook", "Family MacBook (2)". | mDNS renames duplicate instance names. |
 | What happens on lock, sleep, logout and switching? | **Lock:** the session stays on the console; existing lock-screen behaviour is unchanged. **Sleep:** the whole Mac sleeps; every session behaves as today. **Logout:** that session's process quits and its advertisement disappears; the others stay listed. **Switch away:** control ends at once (grants revoked, held input released); an opted-in advertisement turns "switched out"; capture waits. **Switch back:** capture resumes and the advertisement turns available; control must be requested again (Always Allow devices get it on request, as on any new connection). | Session notifications from `NSWorkspace`; TXT `ss`. |
 | Can a standard (non-administrator) account take part? | It can run MeowDisplay and pair; its Keychain and preferences are its own. Granting Screen Recording and Accessibility, and installing Sparkle updates into `/Applications`, may need an administrator's credentials. **Unverified.** | Physical checklist row 9. |
@@ -98,19 +94,3 @@ are not reachable from the hostless test target; rows 4–5 below cover them.
 The pins, pairing and admission code are unchanged and stay covered by the
 existing pairing, trust and revocation suites (revoked trust, conflicting
 pins).
-
-## Physical checklist (two accounts on one Mac, both with this build)
-
-Use accounts **Alex** (administrator) and **Mom** (standard), Fast User
-Switching on, one iPhone or iPad, and preferably a second Mac receiver.
-
-1. **Default unchanged.** Neither account opts in. The iPhone lists the Mac as "Family MacBook" and "Family MacBook (2)", exactly as before this build.
-2. **Opt in.** Both accounts set a name and turn on List My Session Separately. The iPhone shows **Family MacBook** with **Alex** and **Mom** under it; the Mac receiver shows "Family MacBook — Alex" and "Family MacBook — Mom".
-3. **Pair each.** Pair the iPhone with Alex (code on Alex's screen), switch to Mom, pair with Mom (code on Mom's screen). Two paired Macs with distinct names; forgetting one leaves the other.
-4. **Switch out.** With Alex streaming and in control, switch to Mom. Within a second: the iPhone shows Control off; typing on it does nothing anywhere; Alex's row shows **Switched Out**; Mom's screen never receives a keystroke or click (try typing into TextEdit in Mom's session). Asking for control from the iPhone now is refused, even with Always Allow.
-5. **Held keys.** In Alex's session hold Shift (latched modifier on the iPhone) and a Command key mid-drag, switch to Mom: Mom's session has no stuck modifier or button (type and click in TextEdit). Switch back: nothing is held in Alex's session either, and control has to be asked for again. Repeat with a pencil drag on an iPad.
-6. **Extend leak check.** With Alex extending to an iPad, switch to Mom. Mom's System Settings → Displays must show **no** MeowDisplay display. If it does, record it: Extend would need tearing down on switch-out.
-7. **Ports.** Turn on Remote Access in both accounts: only the first holds TCP 9003 (`lsof -i :9003`); the other's knock fails closed. Pair over Remote in the second account reports "Couldn't start Pair over Remote".
-8. **Logout.** Log Mom out: Mom's row disappears, Alex's stays.
-9. **Standard account.** In Mom's (standard) account, grant Screen Recording and Accessibility; record whether macOS asks for administrator credentials. Check for updates: record whether Sparkle asks for an administrator, and whether Alex's running copy keeps working while the bundle is replaced.
-10. **Lock and sleep.** Lock Alex's session (no switch): existing lock-screen behaviour. Sleep the Mac and wake it: each session's devices reconnect to their own session only.

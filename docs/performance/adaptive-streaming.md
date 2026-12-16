@@ -5,9 +5,7 @@ Automatic (Beta)", which is off by default.** Off means today's fixed Automatic 
 byte. "Use less data" works with the switch off too. Nothing here has been measured on hardware:
 every threshold, and any real-world benefit, is **PENDING HARDWARE**. The simulation in
 `MacTests/AdaptiveStreamingSimulation.swift` is a model for exercising the controller, not
-evidence of real-world gains; its comparison table is in
-[`adaptive-streaming-simulation.md`](adaptive-streaming-simulation.md). Section 9 describes the
-wiring; section 10 the fixes from the QA 94fdc717 review.
+evidence of real-world gains. Section 6 describes the integration.
 
 Today, Automatic is a fixed policy (`StreamingModePolicy`): Performance profile, Balanced priority,
 Auto codec, Best quality (native raster, 18 Mbps), and the frame rate from `StreamingFPSPolicy`. Phase 1
@@ -195,7 +193,7 @@ The receiver's size, scale and size class are in the configuration.
 does not skip ahead to a cut from 60 to 30 FPS. Three direction flips within 120 s block upshifts
 for 60 s (a policy clamp counts as a downward move). This back-off doubles each time, up to 600 s.
 In the app, the coordinator also enforces one limit per receiver over the capture restarts it asks
-for (section 10): a raise of the raster waits until 20 s after the previous one of those restarts.
+for: a raise of the raster waits until 20 s after the previous one of those restarts.
 The controller's own lower raster (a severe step down or a probe revert) is not held there, so it
 applies when the controller decides it. Restarts from outside the coordinator (rotation, capture
 recovery, Video On, the lock screen capture move, user setting or mode changes) are neither limited
@@ -212,44 +210,7 @@ nor counted.
 - **Determinism:** the same inputs give the same decisions. Tests check this for the controller and
   for every simulated scenario.
 
-## 6. Simulated vs unverified
-
-| Claim | Status |
-|---|---|
-| Negotiation matches today's FPS for legacy peers | unit-tested (pure) |
-| Controller rules (causes, floor, hysteresis, clamps, isolation, determinism) | unit-tested (pure) |
-| Comparison with today's fixed policy | **SIMULATION only** ([`adaptive-streaming-simulation.md`](adaptive-streaming-simulation.md)), using an assumed plant, with samples built by the production builder |
-| The thresholds suit real Macs, receivers and networks | **PENDING HARDWARE**: none of them is tuned |
-| Real cost of a bitrate change (VT session recreate) vs a raster change (capture restart) | known from the code (`MacSenderVideoEncoder` recreates the session for any change). The latency cost is **unmeasured**. |
-| Effective-refresh, cost and telemetry inputs exist on the wire | phase 2: optional keys, no welcome feature (PROTOCOL.md 6.20); encode/decode unit-tested, never run against a real device |
-
-## 7. Phase 2 (wiring) outline
-
-This depends on the stream-diagnostics hooks being built in a separate workstream. The full plan is in
-the campaign report. Summary:
-
-- The receiver adds optional keys to messages that already exist: in `hello`, the effective refresh,
-  a cost hint and a data preference; in `stats`, the windowed telemetry. No welcome feature is added.
-  When a key is absent, the old behaviour applies.
-- `MacSender` keeps one controller per pipeline. It feeds the controller from its stats window,
-  `pipelineState` drops, the receiver `stats` message and `reportRoute`. It applies:
-  - bitrate through the encoder-session recreate;
-  - FPS through `applyEffectiveFPSChange`;
-  - raster through the existing `reconfigure` path.
-
-## 8. Open questions found in phase 1
-
-- **The bitrate top was above today's.** Resolved in phase 2 (lead decision): the ladder stops at
-  `AdaptiveStreamingLadder.bitrateCeiling`, today's Best target of 18 Mbps, and the phase 2 planner
-  clamps to it again. A step above it needs measured quality evidence first.
-- **The thermal response depends on the model.** The simulated thermal penalty is mild, so the fixed
-  policy shows no stalls there. The adaptive controller trades raster and FPS for heat. Whether that
-  trade is right needs hardware thermal traces.
-- **Legacy peers can't use the FPS ladder.** A peer with telemetry but without the effective-refresh
-  key has a single allowed rate, today's. So FPS clamps (thermal, saver) cannot lower it. Phase 2
-  should send both keys together.
-
-## 9. Phase 2: what is wired
+## 6. Integration
 
 Files: `Shared/AdaptiveStreamingWiring.swift` (wire keys, receiver state, path-to-cost mapping,
 the receiver data policy rule, the diagnostics decision record), `Mac/AdaptiveStreamingSession.swift`
@@ -288,7 +249,7 @@ The controller does not depend on the diagnostics switch.
 |---|---|
 | FPS only | live capture update: `applyEffectiveFPSChange()` (`SCStream.updateConfiguration`, then an encoder recreate at the new rate) |
 | Bitrate (with or without FPS) | encoder recreate with a keyframe: `applyEffectiveFPSChange(rebuildEncoder: true)` |
-| Raster | capture restart for this receiver only (release, stop, start at the new size; the cached frame is discarded). Rate-limited by the coordinator for every origin (section 10). Not used in Window view, whose canvas is fixed: its ladder has no raster steps. A user-driven rebuild (Extend rotation or shape change, recovery) always wins: one that arrives during an adaptive restart is queued and runs right after it; an adaptive restart that arrives during a rebuild waits and runs afterwards only if the capture still has the old raster (`CaptureRebuildArbiter`). Every committed capture start checks its size against the plan and restarts once if a raster change arrived while it was starting |
+| Raster | capture restart for this receiver only (release, stop, start at the new size; the cached frame is discarded). Rate-limited by the coordinator for every origin. Not used in Window view, whose canvas is fixed: its ladder has no raster steps. A user-driven rebuild (Extend rotation or shape change, recovery) always wins: one that arrives during an adaptive restart is queued and runs right after it; an adaptive restart that arrives during a rebuild waits and runs afterwards only if the capture still has the old raster (`CaptureRebuildArbiter`). Every committed capture start checks its size against the plan and restarts once if a raster change arrived while it was starting |
 
 There is no live `VTSessionSetProperty` bitrate path: that needs hardware validation first
 (follow-up). While the lock screen view is shown nothing is applied; the costliest held change is
@@ -323,7 +284,7 @@ reads its own path on hello, before the first capture is configured. Off is full
 Low Data Mode included. The Full Quality / "No" answer only covers mobile data: in Automatic, clear
 Low Data Mode still saves. A policy change keeps the controller and its history
 (`AdaptiveStreamingController.setDataPolicy`, never a new controller). A change toward saving
-applies at once; a return to full quality waits for the saver dwell (section 12). Only the raster
+applies at once; a return to full quality waits for the saver dwell. Only the raster
 part of the plan a change leads to can wait: a raster raise comes at most once per
 `minRestartIntervalSeconds` (20 s) per receiver, re-evaluated every tick (latest wins), while the
 FPS and bitrate parts apply at once (bitrate still within its own 4 s limit). A change before the
@@ -358,111 +319,3 @@ bills: no TLS/QUIC/IP overhead or retransmits), and the active adaptive or data-
   receiver on the display-layer path is held, not stepped down (the simulation shows this).
 - Everything in "PENDING HARDWARE" in section 6, plus: the cost of a live FPS update and of a
   per-receiver capture restart on real Macs, and whether 2 s `stats` change anything measurable.
-
-## 10. Review fixes (QA 94fdc717, review A)
-
-- **Recovery (A1).** The sender's encode latency now reaches the controller, missing decode time is
-  handled as unknown (see Headroom), a raster step that can't rise falls through to bitrate, and a
-  probe with unexplained short delivery reverts. The production sample builder
-  (`AdaptiveStreamingCoordinator.makeSample`) is the only one: the simulation and the tests use it,
-  and `AdaptiveStreamingSample.controllerFieldUse` lists, for every sample field, whether production
-  sets it or what the fallback is (a test checks the list against the builder).
-- **One limiter per receiver (A3, A8).** The coordinator gates every plan change before it reaches
-  the pipeline: at most one capture restart per 20 s and one bitrate change per 4 s, whatever the
-  origin (controller step, policy clamp, data policy, reset on reconnect, a receiver flipping its
-  telemetry keys). Held parts are re-evaluated every tick against the latest wanted plan; FPS
-  passes at once. A raster change that keeps the captured size is not a restart. Changed by the
-  review of ddcef384 (section 11): the controller's own lower raster is never held, and the limit
-  counts from when an adaptive restart really ran. Capture restarts that do not come from the
-  coordinator (rotation, recovery, Video On, the lock screen capture move) are not limited or
-  counted.
-- **Native size (A4).** The controller's raster 1.0 is the size before the decode ceiling; the
-  H.264 FPS guard uses the size actually encoded at the top raster. Steps that would capture the
-  same size are dropped, so a 5K display mirrored to an iPad with a 4096×2304 ceiling has the
-  ladder 0.5, 0.625, 0.75, 1.0, and its configuration no longer changes with each restart.
-- **Started size (A5).** The coordinator records the size a capture really started at and checks
-  it against the plan's size, instead of trusting the scale read at preparation time.
-- **Legacy peers (A6).** With the switch on, the Mirror/Extend source cap applies to every receiver,
-  old ones included (documented in PROTOCOL.md 6.20). With it off, a matrix test runs the
-  production resolver (`MacSender.effectiveFPS(today:adaptive:)`) and gets today's FPS everywhere.
-- **Lock screen and other rebuilders (A7).** A change held by the lock screen view is applied when
-  the view ends. Capture recovery, the lock screen capture move, Video On and Mirror display changes
-  still start capture outside `CaptureRebuildArbiter`; an adaptive restart that finds capture
-  already restarted by one of them (the "already active" error) leaves it running instead of
-  entering recovery, and that start's commit re-checks the raster.
-- **Re-hellos (A9).** Receivers re-send hello only for a change the Mac uses, at most once per 5 s,
-  latest values (PROTOCOL.md 6.20).
-- **Off costs nothing.** With the switch off and no data saving: no input building, no replanning,
-  no `stats` telemetry parsing, no encode timing, and video sends are counted without a lock (the
-  Settings payload figure is published once per ping). A test counts the coordinator's work.
-- **A10.** Fixed by the review of ddcef384 (section 11) in `restartCaptureForAdaptiveRaster` only;
-  `reconfigure` still writes the same capture fields off `queue` (left for a separate fix).
-
-## 11. Review fixes (ddcef384, review of the recovery fix)
-
-- **Switch off stays today's behaviour (F1).** A capture start notes the size it started at and
-  re-reads the source size and ceiling to compare. With the switch off and no data saving, that
-  re-read could disagree with how the capture was sized (a display-mode change or a missing mode in
-  between) and restart capture once. `captureNeedsRasterRestart` is now false until some plan has
-  asked for a raster other than today's (`hasManagedRaster`), so the post-start re-check, the
-  deferred restart after a rebuild and the restart itself can't run, log or defer anything then. A
-  test drives the real re-check in a `MacSender`, and the switch-off matrix test now also starts a
-  capture whose noted size disagrees.
-- **Protective steps are never held (F2).** The 20 s limit holds raster raises only; the
-  controller's own lower raster (a severe step down or a probe revert) applies at once, so the
-  controller never judges windows of a point the pipeline isn't running and never over-corrects.
-  As a consequence a receiver flipping its telemetry keys can cause a raise and the step back down
-  in one interval (still at most one raise per 20 s).
-- **One-dimension decode ceiling (F3).** `AdaptiveCaptureSizing.isClampedByCeiling` uses the same
-  rule as `DecodeCeiling.clamp`: both dimensions present and above 0.
-- **Telemetry loss (F4).** After 30 s (`telemetryLossSeconds`, five stale periods) without a sample,
-  the coordinator stops using the controller's point and today's fixed point returns through the
-  usual limits. When samples resume, the controller restarts from its initial point.
-- **0 ms round trip (F5).** Receivers send `rtt` in whole milliseconds, so a link under 0.5 ms
-  (Thunderbolt, the same Mac) always reports 0, and no baseline was ever set, which blocked every
-  step up on the display-layer path. Three 0 samples in a row now make 0 the baseline; one early 0
-  (before the first pong) is still ignored. Mac side only, so older receivers benefit; the wire is
-  unchanged.
-- **Limiter gaps (F6).** Every adaptive raster restart (from a plan change, the post-start re-check,
-  the end of the lock screen view or a finished rebuild) records when it really began, for the
-  coordinator's limits and the controller's own restart spacing. A data-policy change applies at
-  once and only its raster part waits for the limit (since section 12: a change toward saving; a
-  return waits for the saver dwell).
-- **Lock screen deferral (F7).** A post-start re-check during the lock screen view is held like any
-  other adaptive change. Held changes are dropped, not applied, when the sender stops or the
-  connection ends; the next capture start re-checks the raster. Frame generations and lock-screen
-  frame acceptance are untouched.
-- **A10.** `restartCaptureForAdaptiveRaster` now discards the cached frame, releases the stream,
-  invalidates the encoder and asks for a keyframe on `queue`.
-
-## 12. Data-policy churn (review of 9ef3878d)
-
-- **The problem.** Since F6 a data-policy change applied at once and only its raster waited. A
-  receiver flipping `saveData` (or a flapping `cost` hint) on every hello then cost one pipeline
-  update per hello: the FPS cap switching between 60 and today's rate is a live
-  `SCStream.updateConfiguration` plus a VideoToolbox session recreate and keyframe; the bitrate part
-  was held only because each of those updates restarted the 4 s encoder limit. Capture restarts were
-  already bounded by the 20 s limit. Hostile peers have equivalent levers (`maxFPSRequest`), so this
-  was a robustness problem for buggy or flapping receivers rather than a new attack.
-- **The fix: one gate (`requestDataPolicy`).** Toward saving: at once, as before. Back to full
-  quality (Automatic only): once saving has been in effect for `saverMinimumDwellSeconds` (20 s,
-  counted from when saver was applied with a capture running) and, if the return restarts capture,
-  once the restart limit allows it (at most one more 20 s), so the return lands as one restart.
-  Nothing is stored while it waits: the evidence (`dataPolicy`) keeps the latest request and every
-  hello, route change and tick re-offers it, so the last request always wins. Saving set before the
-  first capture is left at once. Old receivers and Custom are unchanged; the state is per receiver.
-- **What it bounds (simulation, `AdaptiveDataPolicyChurnTests`, coordinator updates handed to the
-  sender).** 20 flips per second for 120 s: Mirror/Extend 2,400 updates before (about 2,393 FPS
-  updates, 6-7 restarts), 13-15 after (6-7 restarts); Window view 2,400 before, 16-17 after. One flip
-  per 5 s for 600 s: Mirror 195 before, 75 after (30 restarts both); Window view 120 before, 89
-  after. A cost hint flapping every 0.3 s for 90 s: 301 before, 9 after. Capture restarts stay at
-  most one per 20 s either way for these cases (switch off, or no telemetry). With the switch on and
-  telemetry, turning saving on can lower a raster the controller raised a moment before: at most two
-  restarts per 20 s. A re-check restart that never produces the planned size stops after two retries.
-- **Residual.** A receiver that keeps flipping slower than the dwell still costs about one restart
-  per 20 s (the limiter's bound). A cost blip after a long saving spell (an Android Activity
-  recreation can briefly send no `cost`) is one return and one re-entry; the dwell absorbs the next.
-- **Switch-off state after saving (part 3).** The re-check gate `hasManagedRaster` was sticky for
-  the sender's life, so after a "Use less data" episode with the switch off a capture start whose
-  noted size disagreed could still be restarted. It now clears when a capture with no plan is noted
-  at today's size, and is set again by the next plan that asks for another raster.

@@ -1,151 +1,7 @@
-# MeowDisplay setup guide
+# Connections and permissions
 
-## Platform availability
-
-| Platform | Available version | Get it |
-| --- | --- | --- |
-| Mac app · macOS 14+ · share or receive | **2.1.0 stable** | [Download MeowDisplay](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplay.dmg) · [release notes](https://github.com/raiseCatError/meowdisplay/releases/tag/v2.1.0) |
-| Receiver-only Mac app · macOS 12+ | **2.1.0 stable** | [Download MeowDisplay Receiver](https://github.com/raiseCatError/meowdisplay/releases/download/v2.1.0/MeowDisplayReceiver.dmg) |
-| iPhone / iPad · iOS / iPadOS 16.4+ | **2.1.0 on the App Store** | [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864) |
-| Android · Android 10+ | **2.0 on Google Play** | [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android) |
-
-The main Mac app includes both sharing and receiving: share this Mac's display,
-or use this Mac as another Mac's display. The separate Receiver-only app is
-also available for Macs running macOS 12 or later. Android 2.0 works with the
-Mac app 2.0 or later; see [COMPATIBILITY.md](COMPATIBILITY.md).
-
-
-
-This covers building MeowDisplay from source, connecting your devices, and
-day-to-day use. Supported receivers are iPhone, iPad, Android and Mac; the
-sending computer must be a Mac. See the [README](README.md) for what the
-project is and its current capabilities, and [PARITY.md](PARITY.md) for
-differences between receiver platforms.
-
-## Requirements
-
-- **Xcode**: use the version pinned by `.xcode-version` for reproducible
-  Mac/iOS builds. The Mac sender target supports macOS 14+, the standalone
-  Mac Receiver macOS 12+, and iPhone/iPad iOS/iPadOS 16.4+. Tested versions
-  and known issues: [COMPATIBILITY.md](COMPATIBILITY.md#operating-systems-minimum-and-tested).
-- **Android source builds** need JDK 17 and Android SDK platform 36;
-  they use Gradle in `AndroidReceiver/` instead of Xcode.
-- [`xcodegen`](https://github.com/yonaskolb/XcodeGen) — `brew install xcodegen`.
-- A free or paid Apple Developer account, to sign the Mac build and, if you
-  build it yourself, the iOS build for your device (a free account is enough
-  for local sideloading). To just use MeowDisplay, skip building: download the
-  [Mac app](https://github.com/raiseCatError/meowdisplay/releases/latest/download/MeowDisplay.dmg) and get the iPhone/iPad receiver from the
-  [App Store](https://apps.apple.com/us/app/meowdisplay/id6817552864).
-
-## Clone
-
-```sh
-git clone <your fork URL>
-cd meowdisplay
-```
-
-## Project generation
-
-This project is generated with `xcodegen`, not committed as a `.xcodeproj`.
-The spec is the tracked `project.yml`: it carries MeowDisplay's bundle IDs
-(`com.raisecaterror.meowdisplay.*`; the two Mac apps' Debug builds add a
-`.debug` suffix) and takes the signing team from the `DEVELOPMENT_TEAM`
-environment variable, so no personal team ID lives in the repo. CI runs the
-same spec.
-
-Create `.env` in the repo root with your Apple Developer Team ID:
-
-```sh
-echo "DEVELOPMENT_TEAM=YOURTEAMID" > .env
-```
-
-Your team ID is under **Membership** at
-[developer.apple.com/account](https://developer.apple.com/account), or you
-can pick your team directly in Xcode's Signing pane after opening the
-project.
-
-Generate the project:
-
-```sh
-./generate.sh
-```
-
-This loads `.env` and runs `xcodegen generate`, producing
-`MeowDisplay.xcodeproj`. A bare `xcodegen generate` works too, but leaves the
-signing team empty unless `DEVELOPMENT_TEAM` is set in your environment.
-
-## Opening the project
-
-Open `MeowDisplay.xcodeproj` in Xcode. Three Apple-platform schemes
-are relevant (Android builds separately with Gradle):
-
-| Scheme | Builds | Platform |
-|---|---|---|
-| `OpenSidecarMac` | the main MeowDisplay Mac app (sharing and receiving) | macOS 14+ |
-| `OpenSidecarMacReceiver` | the standalone receiver app (MeowDisplay Receiver — use a spare Mac as a display) | macOS 12+ |
-| `OpenSidecariOS` | the iPhone/iPad receiver app | iOS/iPadOS 16.4+ |
-
-(The scheme names are internal identifiers carried over from this project's
-history — they don't appear in the built app's name or UI.)
-
-## Signing
-
-With `CODE_SIGN_STYLE: Automatic` and your team set via `.env`, Xcode
-manages provisioning automatically the first time you build each target —
-select your team in the target's Signing & Capabilities tab if Xcode asks.
-
-## Building
-
-### Mac sender
-
-```sh
-xcodebuild -project MeowDisplay.xcodeproj -scheme OpenSidecarMac \
-  -configuration Debug -derivedDataPath build build
-```
-
-Or open the project in Xcode and hit Run on the `OpenSidecarMac` scheme.
-
-Once built, `./run.sh` launches the Debug build directly (it also checks that
-it's actually built and points you at the build command if not).
-
-### Mac Receiver
-
-```sh
-xcodebuild -project MeowDisplay.xcodeproj -scheme OpenSidecarMacReceiver \
-  -configuration Debug -derivedDataPath build build
-```
-
-### iOS receiver
-
-```sh
-xcodebuild -project MeowDisplay.xcodeproj -scheme OpenSidecariOS \
-  -configuration Debug -destination 'generic/platform=iOS' \
-  -derivedDataPath build -allowProvisioningUpdates build
-```
-
-For installing on a physical device, build and run the `OpenSidecariOS`
-scheme directly from Xcode with your device selected and your Apple ID under
-Signing — this handles on-device provisioning for you.
-
-### Android receiver
-
-Android is a native receiver app (not a sender). From the repository root:
-
-```sh
-cd AndroidReceiver
-./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
-./gradlew :app:lintRelease :app:bundleRelease
-```
-
-Use JDK 17 with Android SDK platform 36. The debug app has a separate
-application ID; release bundles are signed only with the configured upload
-key. See [AndroidReceiver/README.md](AndroidReceiver/README.md) for Android
-build flags, emulator tests and signing notes.
-
-**Android USB is not implemented.** Connect Android over local Wi-Fi or
-a private-network Remote route (for example Tailscale) after pairing.
-No Windows or Linux sending/receiving apps currently exist; those are
-[unplanned idea discussions](CONTRIBUTING.md#features-versus-ideas).
+For installation and signing, see the [Moonlid README](README.md#install-with-your-coding-agent).
+The connection reference below describes the underlying MeowDisplay transport. Some names and features vary by receiver.
 
 ## Required permissions
 
@@ -192,7 +48,7 @@ sign in to [Tailscale](https://tailscale.com) on both the Mac and the
 receiving device, then add the Mac's Tailscale address as a remote endpoint
 in the app's connection/endpoint settings. The endpoint address is only a
 routing hint — the same pairing-derived encrypted session still authenticates
-the connection; see [README.md § Security](README.md#security).
+the connection; see [Security](SECURITY.md).
 
 ### On Android
 
@@ -255,7 +111,7 @@ Tailscale, and this page checks no network.
    and what to check, with the same reasons as Android (below). Settings &
    Help → Remote Access → **If Remote Access Doesn't Connect** lists them.
 
-## Using MeowDisplay
+## Using the receiver
 
 ### Mirror vs. Extend
 
@@ -312,7 +168,7 @@ control the Mac. This requires Accessibility permission, the Mac's
 **Allow Input** master switch, and permission for the current session.
 Connecting alone never grants control: use **Request Control** in receiver
 Settings. **Always Allow Requests** skips the Mac prompt but still requires
-that request each session. See [Allow Input & control requests](README.md#allow-input--control-requests).
+that request each session. See [Allow Input & control requests](README.md#getting-started).
 
 Receivers can still view the Mac with input off. The main Mac app's receiver
 role and the separate Mac Receiver use the same request: once the sending Mac allows it, the receiving Mac's own
@@ -327,9 +183,7 @@ keyboard and trackpad control it while the video window is in front. See
 - **Wake & Connect** — if the Mac is asleep, this sends a Wake-on-LAN
   packet and requests interactive wake, then connects automatically once
   the Mac responds. Requires Wake for Network Access enabled on the Mac and
-  Wake-on-LAN–capable hardware/firmware; currently local-network only (see
-  the [current status](REMOTE_WAKE_ON_LAN.md#current-status) of Wake &
-  Connect for the Tailscale/remote-wake limitation).
+  hardware that supports Wake-on-LAN on the same local network.
 - **Auto-Reconnect** (toggle in Mac Settings) keeps a previously connected
   device reconnecting automatically after a drop; turning it off only stops
   *automatic* connecting — Connect, Reconnect, and Wake & Connect still work
@@ -346,20 +200,6 @@ that device will require pairing again, including a fresh SAS confirmation
 
 Toggle **Start at Login** in the Mac app's settings to have it launch
 automatically after you log in.
-
-## Testing status and support expectations
-
-Per-device Mirror/Extend is implemented and has been confirmed working
-on real multi-device setups by the maintainer ([#20](https://github.com/raiseCatError/meowdisplay/issues/20)).
-Mac-to-Mac input forwarding is implemented with automated tests, but has
-**not yet had physical two-Mac verification** ([#12](https://github.com/raiseCatError/meowdisplay/issues/12)).
-Additional Android physical QA was waived by the maintainer for the 2.0
-closed-testing release; that is recorded as waived, never as passed.
-
-MeowDisplay is designed primarily for using your own Mac on another display,
-including for professional or commercial work. An enterprise IT administration
-suite, cloud accounts/relay service, and Windows/Linux apps are not current
-roadmap commitments; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Troubleshooting
 
@@ -408,7 +248,7 @@ roadmap commitments; see [CONTRIBUTING.md](CONTRIBUTING.md).
   Tailscale address entered in the app's Remote Access settings is current,
   and that the Mac isn't asleep (Remote Access wake has the local-only
   limitation described in the
-  [current status](REMOTE_WAKE_ON_LAN.md#current-status) of Wake & Connect).
+  [local network requirements](#connecting-and-reconnecting) of Wake & Connect).
   On Android the status under the Mac says what failed: **Offline · address not
   found** (check the address), **timed out** (Mac asleep or Tailscale off),
   **connection refused** (open MeowDisplay on the Mac), **no route** (turn
@@ -426,4 +266,4 @@ roadmap commitments; see [CONTRIBUTING.md](CONTRIBUTING.md).
   enabled on the Mac (System Settings → Energy) and that the Mac's
   hardware/firmware supports Wake-on-LAN; this currently only works over
   the local network, not through Remote Access — see the
-  [current status](REMOTE_WAKE_ON_LAN.md#current-status) of Wake & Connect.
+  [local network requirements](#connecting-and-reconnecting) of Wake & Connect.

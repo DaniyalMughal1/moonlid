@@ -115,21 +115,3 @@ These prove the receiver's rules and the sender's pure helpers. Nothing here
 posts events into the live system. They do not prove how a physical
 trackpad or keyboard feels, real latency, or the sending Mac's injected
 events in real apps.
-
-## Physical test checklist
-
-Needs two Macs on the same network, paired, both built from this branch:
-the sender (for example a MacBook Air) and the receiver (an older MacBook).
-
-1. **View Only.** Connect: the titlebar says View Only; moving, clicking and typing in the window do nothing on the sender.
-2. **Request.** Request Control → the sender prompts → Allow: the titlebar says Controlling and the hint names ⌃⌥⎋.
-3. **Pointer, Extend.** Drag a window from the sender onto the receiver's extended desktop. With the receiver's trackpad: move, click, double-click a word, right-click (two fingers and Control-click), drag the window by its title bar and drop it with the button released outside the receiver window.
-4. **Pointer, Mirror.** Same in Mirror; check the cursor lands exactly under the receiver's pointer at all four corners, windowed and full screen.
-5. **Scroll and gestures.** Slow and fast two-finger scrolls (including momentum) in Safari and Finder; the direction matches the receiver's natural-scrolling setting. Pinch-zoom a photo in Preview.
-6. **Keyboard.** Type a sentence with Shift; Command-C/Command-V; hold Delete (repeats); arrows, Home/End, F-keys, Escape; Caps Lock. A non-US layout on the sender types its own characters.
-7. **Local shortcuts.** While controlling: Command-Tab, Command-Space, Mission Control, Command-Shift-4 and Command-Option-Escape act on the receiver.
-8. **Pause and resume.** ⌃⌥⎋ → Paused; typing stays local; click the picture → Controlling again, without a click reaching the sender.
-9. **No stuck keys.** Hold Shift (or a mouse button mid-drag), then Command-Tab away, then check on the sender that nothing is held: typing there is lower-case and no drag continues. Repeat with revoking control on the sender, and with unplugging the network mid-drag.
-10. **Release and revoke.** Release → View Only, nothing reaches the sender. Request again, then revoke from the sender's device settings: input stops immediately.
-11. **Reconnect.** Quit and relaunch the receiver: it starts View Only.
-12. **iPhone/iPad unchanged.** With the same sender, an iPhone's Direct Touch, trackpad mode, keyboard, modifiers and scrolling behave as before. Slow two-finger scrolls should be no worse (the sender now carries the scroll remainder instead of rounding each event).

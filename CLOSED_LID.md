@@ -111,20 +111,3 @@ the operation was cancelled or restores the setting automatically.
 While the feature is on, the Mac doesn't sleep at all. Battery drain, heat, and a closed
 MacBook in a bag are the real risks. The row says so once, in plain words, and doesn't
 show repeated alerts.
-
-## Future: wake-aware closed-lid access (research, not built)
-
-Goal: let the Mac sleep normally, wake it remotely, keep it awake with the lid closed only
-for a live remote session, then restore normal sleep. Open problems:
-
-- **Waking with the lid closed and no display.** Wake on Demand / Bonjour Sleep Proxy and
-  Wake-on-LAN (see `REMOTE_WAKE_ON_LAN.md`) can wake the Mac. On the owner's M2, though, a
-  lid-closed MacBook falls back to sleep after a short dark wake unless `SleepDisabled` is set.
-- **Switching per session.** Turning `SleepDisabled` on and off per session needs root without
-  a prompt each time, which means a privileged helper (see Privileges).
-- **Restoring safely after a session ends abnormally.** That needs a watchdog in the helper,
-  because the app may be gone.
-- **Security.** A remotely triggered path to change a root-owned power setting needs its own
-  threat model: trusted-device identity, lock-screen state, and replay.
-- **Hardware coverage.** Lid-close behaviour differs by model and macOS version. Each needs
-  physical QA.

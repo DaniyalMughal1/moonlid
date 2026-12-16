@@ -23,7 +23,7 @@ never uses a plaintext transport.
 | --- | --- | --- |
 | `core` | The protocol in plain Kotlin/JVM: pairing v13 (P-256 ECDH, transcript-bound HKDF, six-digit code, HMAC confirmations, commit/reveal, authenticated commit/ack/abort, the responder throttle), pinned mutual TLS 1.3 over JSSE, pin fingerprints, media framing and the channel demux, audio media frames | Host JVM: replays the Swift implementation's vectors (`../fixtures/receiver-protocol/swift-vectors.json`), runs both pairing roles in-process and over loopback sockets, and real loopback TLS handshakes |
 | `core/controls` | The receiver controls ported from the iOS receiver's `Shared/*.swift`: profiles, trays, chords, pointer engine, viewport, tray/iPad/radial geometry, keyboard rules, touch arbitration (see RECEIVER_CONTROLS.md) | Host JVM: the matching Mac tests, ported |
-| `app` | The Android app: Keystore identity, pin store, DNS-SD advertisement and browsing, the pairing listener (TCP 9002) and "nearby Mac → Pair", the media listener and decoders, the live receiver screen with the control overlay, input, adaptive layout and Settings | JVM unit tests; `EmulatorSmokeTest` on phone, tablet and foldable AVDs; physical checklist in RECEIVER_CONTROLS.md |
+| `app` | The Android app: Keystore identity, pin store, DNS-SD advertisement and browsing, the pairing listener (TCP 9002) and "nearby Mac → Pair", the media listener and decoders, the live receiver screen with the control overlay, input, adaptive layout and Settings | JVM unit tests; `EmulatorSmokeTest` on phone, tablet and foldable AVDs |
 
 ## Build and test
 
@@ -39,7 +39,7 @@ Requires JDK 17 and the Android SDK (platform 36).
 Release builds take `-Pmeow.versionCode=…` and `-Pmeow.versionName=…`, and are
 signed only when CI provides the upload key through `MEOW_UPLOAD_STORE_FILE`,
 `MEOW_UPLOAD_STORE_PASSWORD`, `MEOW_UPLOAD_KEY_ALIAS` and
-`MEOW_UPLOAD_KEY_PASSWORD` (RELEASE.md). Without them the bundle is unsigned.
+`MEOW_UPLOAD_KEY_PASSWORD`. Without them the bundle is unsigned.
 
 ## Cross-language vectors
 
@@ -68,15 +68,9 @@ the receiver controls and the adaptive phone/tablet/foldable UI are
 implemented. This is **a receiver for a Mac sender**, not an Android
 screen-sharing/sender or an enterprise remote-desktop client.
 
-[RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md) has the iOS parity matrix with
-the remaining gaps and the physical QA checklist. [PARITY.md](../PARITY.md)
-separates implemented features from the recorded physical-device coverage.
+[RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md) describes the Android controls.
 Window mode supports up to nine panes, subject to minimum pane size. Phones
 initially use Trackpad; tablets use Direct Touch, with Classic as the default
 Touch Style. Natural Touch is optional. Android USB is not implemented.
-
-Earlier real-device testing was reported; **additional Android physical QA
-for the 2.0 release-candidate process was waived by the maintainer**. This
-does not imply every device or advanced function was verified.
 
 Android 2.0 (versionCode 2000001) is public on [Google Play](https://play.google.com/store/apps/details?id=com.raisecaterror.meowdisplay.android).

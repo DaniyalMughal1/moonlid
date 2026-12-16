@@ -20,4 +20,4 @@ Scenarios (cover the screens for about a minute in total, each releasing on its 
 Test-only flags (`--test-mode`, `--test-autorelease`, `--no-lock`) exist only to run the
 scenarios unattended without locking the Mac. A production keeper has none of them.
 Results, the security model and the owner-facing assessment (threat model, feasibility on macOS
-14–27, failure behaviour, maintenance cost, review plan): `ASSESSMENT.md` in this folder.
+14–27, failure behaviour, maintenance cost): `ASSESSMENT.md` in this folder.

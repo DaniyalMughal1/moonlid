@@ -1,13 +1,9 @@
 # Receiver controls and settings
 
 What each receiver lets you set and do: iPhone, iPad (iOS app), Android, and the
-Mac Receiver. [PARITY.md](PARITY.md) covers whole-app parity (pairing,
-transports, diagnostics); this page covers **controls**: input, gestures, trays,
-keyboard, Window mode, display modes, audio and where each setting lives.
+Mac Receiver. This reference covers input, gestures, trays, keyboard, display modes and audio.
 
-Implementation rows reconciled with `dev` on 2026-11-02. Existing device-test
-notes remain the October 29 record; no physical QA was repeated for this
-publication. Sources: `iOS/ReceiverSettings.swift`, `Shared/ControlProfile.swift`
+Sources include `iOS/ReceiverSettings.swift`, `Shared/ControlProfile.swift`
 (`ReceiverControlPreferences`), `Shared/PointerGestureEngine.swift`,
 `Shared/StagePeek.swift`, `Shared/WorkspaceViews.swift`;
 `AndroidReceiver/app/.../receiver/ReceiverSettings.kt`,

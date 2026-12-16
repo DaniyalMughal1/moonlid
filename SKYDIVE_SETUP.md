@@ -1,160 +1,30 @@
-# Moonlid: setup and recovery
+# Moonlid setup and recovery
 
-Moonlid (working name while it was built: Skydive Remote) is a fork of
-[MeowDisplay](https://github.com/raiseCatError/meowdisplay) v2.2.0 (tag
-`v2.2.0`, commit `6287a6002a3dda7fa28cac510231db3f6317e9fb`, GPL-3.0) for
-driving the AI agent on a Mac (Skydive in the ChatGPT Mac app, or the local
-Freefall agent) from an iPhone, including with the MacBook's lid closed and
-no monitor. Upstream's apps, protocol, pairing and security model are
-unchanged; the additions sit on top of them. The quickest install is
-`scripts/install.sh` (see the README); this guide is the long version.
-Internal names (`SkydiveKit`, `skydive-check`, the `SKYDIVE_*` variables)
-keep the working name.
-
-What the fork adds:
-
-- **Availability on the Mac**: ∞ *Until I turn it off*, 15, 30 or 60 minutes,
-  or a custom length. Explicit start, no hidden cap or renewal. You can switch
-  duration without dropping the hold.
-- **A dark built-in screen while the lid is closed**: brightness and keyboard
-  backlight are saved, set to zero, and restored when the lid opens.
-- **Live speech from AirPods**: the iPhone streams your voice to the Mac, which
-  plays it into a virtual microphone (BlackHole 2ch) that Skydive listens to.
-- **A Skydive tray on the iPhone**: Observe/Control, the Skydive shortcut,
-  Insert and a separate Submit, Esc×2, the microphone, and availability.
-- **Status on both devices**: the exact sleep state, power, heat, screen
-  state, and anything that still has to be put back by hand.
-- **A choice of agent** (section 5, *Agents*): Skydive, Freefall built in and
-  running against a local model with no account or key, agents you add on the
-  Mac, or Manual desktop. One agent works at a time, and the Mac decides what
-  the phone may do.
-
-What it never does: change ChatGPT or Skydive, read their data or
-credentials, call OpenAI services, send your screen anywhere new, install a
-driver or privileged service, change a system-wide setting without a macOS
-approval prompt you answer yourself, or keep any speech. The one background
-item, the recovery helper, is a user-level login item that stays off until
-you turn it on (section 5).
-
----
+Start with the [installation instructions](README.md#install-with-your-coding-agent). This guide covers optional components, agent selection, and recovery.
 
 ## 1. Requirements
 
-| Item | Needed for | Notes |
-|---|---|---|
-| Apple silicon MacBook, macOS 26 or 27 | everything | Brightness control is enabled only on macOS majors 26 and 27, where it was measured. On other versions the app says it is unavailable and leaves brightness alone. |
-| Xcode 27.1 or later | building the apps | Upstream pins 27.1 in `.xcode-version`; the fork builds with 27.3. The Command Line Tools can run the SkydiveKit tests and a type-check, but cannot build the apps. |
-| An Apple Developer team (free or paid) | signing and installing on your iPhone | |
-| XcodeGen | generating the Xcode project | `brew install xcodegen` |
-| iPhone on iOS 16.4 or later, AirPods | the receiver and live speech | |
-| BlackHole 2ch | live speech | You install it yourself (section 4). The app only detects it. |
-| ChatGPT desktop app with Skydive | the point of all this | Skydive must already work on the Mac. |
-| Tailscale on both devices (optional) | use away from home Wi-Fi | Upstream's Remote Access; see `SETUP.md`. |
-| Ollama (optional) | Freefall with a local model | From ollama.com. You install it; the app only finds it. Freefall's Demo needs no model. |
-| A Freefall clone at commit `a6bd2ef` (to build the app only) | Freefall | Used once to build the Freefall runtime the Mac app carries (section 2). Whoever runs the built app needs no Freefall install and no Python. |
-
-**Keep this folder out of iCloud sync if you can.** `~/Documents` is synced by
-iCloud on this Mac, and iCloud left hundreds of `name 2.swift` conflict copies
-in a build folder here. The scripts below now keep build products in
-`~/Library/Caches/SkydiveRemote`, but moving the whole project to an unsynced
-folder (for example `~/Developer/SkydiveRemote`) avoids the problem for Xcode
-too.
+- Mac with macOS 14 or later and an iPhone with iOS 16.4 or later. Brightness controls require macOS 26 or 27.
+- Xcode 27.1 or later, XcodeGen, an Apple account in Xcode, and a USB data cable.
+- For Skydive, enable it in ChatGPT on the Mac. Live speech uses [BlackHole 2ch](https://existential.audio/blackhole/) and AirPods connected to the iPhone.
+- For local previews, use Apple silicon, the Freefall runtime, and [Ollama](https://ollama.com/) with a vision model.
 
 ## 2. Build
 
-```bash
-cd SkydiveRemote
+Keep the source outside iCloud Drive. Run `scripts/install.sh --check` from the repository folder to inspect your setup. The installer keeps signing settings in an ignored local file.
+
+### Optional Freefall runtime
+
+From the Moonlid source folder, use a separate, clean checkout of [Freefall](https://github.com/walidboulanouar/freefall). Its packager needs Swift and Python 3.11 or later. The helper verifies the pinned revision before building.
+
+```sh
+git clone https://github.com/walidboulanouar/freefall.git ../moonlid-freefall
+git -C ../moonlid-freefall checkout --detach a6bd2ef7f8ec3f9546e16b10a73d0e1864678286
+scripts/bundle-freefall.sh ../moonlid-freefall
+scripts/install.sh --mac
 ```
 
-```bash
-echo "DEVELOPMENT_TEAM=YOURTEAMID" > .env
-```
-
-```bash
-echo "BUNDLE_ID_PREFIX=com.yourname.skydiveremote" >> .env
-```
-
-`.env` is ignored by Git. The bundle-ID prefix gives the fork its own
-identity, so it never shares settings, keychain items or permissions with an
-installed copy of MeowDisplay. `generate.sh` refuses to run without it.
-
-```bash
-brew install xcodegen
-```
-
-```bash
-./generate.sh
-```
-
-```bash
-open MeowDisplay.xcodeproj
-```
-
-Build and run **OpenSidecarMac** on the Mac and **OpenSidecariOS** on the
-iPhone. The local package `SkydiveKit` is linked automatically, and the Mac
-build also builds the recovery helper (`SkydiveRecoveryAgent`) into the app.
-
-**Freefall inside the app.** Before the first Mac build, build Freefall's
-runtime once from a clean clone of Freefall at the pinned commit:
-
-```bash
-scripts/bundle-freefall.sh ~/path/to/freefall
-```
-
-It uses Freefall's own packager unchanged: a CPython 3.13.18 runtime from
-python-build-standalone (downloaded once from github.com, checked against the
-SHA-256 Freefall pins) and exactly the 53 wheels in Freefall's hash lock
-(from pypi.org), then Freefall's check that no build-machine path is left
-inside, plus Freefall's executor built in release mode. It needs Swift and
-any Python 3.11+ to run the packager, and leaves about 306 MB in
-`~/Library/Caches/SkydiveRemote/freefall-bundle/Freefall`. Each Mac build then
-copies that into `Contents/Resources/Freefall` and signs every library and
-executable in it with the build's identity and the hardened runtime (the
-**Embed Freefall** step, `scripts/embed-freefall.sh`). Without it the app
-still builds, and Freefall shows as unavailable.
-
-The fork never updates itself: Sparkle's updater is left unstarted and has no
-feed, so an upstream release can't replace it (**Check for Updates** in
-Settings ▸ System reports an error for the same reason). Pull upstream changes
-into the fork deliberately instead.
-
-### Tests and checks
-
-```bash
-SkydiveKit/test.sh
-```
-
-Runs the SkydiveKit tests (availability, safety, recovery, blackout, tray,
-microphone wire format, Opus codec, jitter buffer, agent switching, the MCP
-client and profiles against a real fixture agent, local models, Freefall's
-launch plan and approval relay). Works with Xcode or with only the Command
-Line Tools. If a reviewed Freefall checkout is at
-`~/Library/Caches/SkydiveRemote/freefall-research/freefall` (or
-`SKYDIVE_FREEFALL_CHECKOUT` names one), or the bundled runtime is built
-(`SKYDIVE_FREEFALL_BUNDLE` overrides where), it also runs Freefall's real
-service and MCP bridge from each one in a dry run, with a stand-in executor
-that never touches the screen or input.
-
-To measure a local model as Freefall's planner without touching the screen:
-
-```bash
-~/Library/Caches/SkydiveRemote/freefall-bundle/Freefall/python/bin/python3 -I -B scripts/bench-freefall-model.py --model qwen3-vl:4b --out ~/Library/Caches/SkydiveRemote/bench/results.json
-```
-
-Run it on power: it keeps the GPU busy for about 10 minutes per model. It
-compares Freefall's pixel and 0–1000 readings (`--spaces` picks), and records
-the Mac's power draw from the battery controller (no administrator rights),
-the model's memory and the time to the first command.
-
-```bash
-tools/skydive-typecheck/typecheck-mac.sh
-```
-
-Type-checks every Mac, shared and Mac-receiver source plus
-`iOS/SkydivePhoneHost.swift` with SkydiveKit, without Xcode. On an
-unmodified checkout of the `v2.2.0` tag, `--upstream` checks upstream alone
-(the baseline in `SKYDIVE_RESULTS.md`). With Xcode, also run upstream's own
-test schemes (`OpenSidecarMac`, `OpenSidecariOS`).
+The next Mac build embeds the runtime. Install Ollama separately and select a model under **Settings → System → Freefall**. Skip this section for Manual Desktop or Skydive.
 
 ## 3. First run (lid open, on power)
 
@@ -165,9 +35,7 @@ test schemes (`OpenSidecarMac`, `OpenSidecariOS`).
    verification code on both screens.
 4. On the Mac, allow input for this phone only. Leave clipboard, files and
    lock-screen control off.
-5. Use **Extend**, move the Skydive window to the phone's display, and run the
-   interaction test from the build brief (insert `pine47` without pressing
-   Return, then a harmless TextEdit task, then Stop).
+5. For a separate desktop, choose **Extend** and move the windows you want to control onto the iPhone display.
 
 ## 4. Prove the virtual microphone first
 
@@ -315,7 +183,7 @@ path, model or address.
 | Agent | Where it thinks | What the phone does |
 |---|---|---|
 | **Skydive** | in ChatGPT on this Mac | The tray as above: shortcut, Insert/Submit, Stop on Skydive's own button, voice through the virtual microphone. Offered once you tick *Skydive is set up in ChatGPT on this Mac*. |
-| **Freefall** | on this Mac, with a local model | **Send to Freefall** with a reviewed request, **Stop**, and hold-to-talk transcribed on the Mac. No account, key or cloud service. |
+| **Freefall (preview)** | on this Mac, with a local model | **Send to Freefall** with a reviewed request, **Stop**, and hold-to-talk transcribed on the Mac. No account, key or cloud service. |
 | **Agents you add** | wherever that program runs | Send and Stop, if its profile maps them. |
 | **Apps you add** | in that app | **Open** brings the app forward; you use it yourself. |
 | **Manual desktop** | nowhere | No agent: you drive the Mac. |
@@ -350,34 +218,10 @@ let a task continue.
    pick any image-capable model you already have, or **Use Demo Instead** (a
    scripted dry run with no model).
 
-   **Measured on this Mac, `qwen3-vl:4b` doesn't work as Freefall's planner
-   yet** (SKYDIVE_RESULTS.md): Ollama's default `qwen3-vl:4b` is Qwen's
-   thinking build, which mostly used up its reply thinking and sent no
-   command, and Qwen3-VL points on a 0–1000 grid while Freefall reads this
-   model's clicks as pixels. Until the instruct build
-   (`qwen3-vl:4b-instruct`) and the grid setting are tested, use Demo or
-   keep Freefall in Dry run.
 4. Allow **Speech Recognition** if you want to talk to Freefall. Speech is
    recognized on this Mac only; if this Mac can't do that for your language,
    voice is refused rather than sent to a server.
-5. Freefall runs in **Dry run**: it shows what it would do and sends nothing
-   to your apps. **Live stays off until the model has passed the reliability
-   check**: at least 29 of 32 runs of `scripts/bench-freefall-model.py` on
-   target, for the exact weights (digest) installed, read the way Skydive
-   Remote reads that model's clicks. The passing results are built into the
-   app (`FreefallReliability.records`), so a model you download later, or new
-   weights under the same name, start locked. **No model has passed yet**, so
-   the Mode picker is greyed out and says how far the model got. Once one
-   has, try a harmless task on a test app (Freefall's FixtureApp or TextEdit
-   with a scratch document), tick *A dry run on a harmless test app behaved
-   as expected*, then switch **Mode** to **Live**. Changing the model, or new
-   weights, puts it back to Dry run.
-
-   Each model's clicks are read the way it writes them: Qwen3-VL points on a
-   0–1000 grid, so Freefall is told to read its clicks on that grid
-   (`FREEFALL_COORDINATE_SPACE=norm1000`, given only to Freefall's service);
-   Qwen2.5-VL writes pixels; others use Freefall's default. Settings shows
-   which, under the model.
+5. Use **Dry run** to see what the local model proposes. This preview leaves your desktop unchanged.
 
 The first time Freefall's executor runs, macOS asks for **Screen & System
 Audio Recording** and **Accessibility** for it. Answer those prompts yourself.
@@ -387,7 +231,7 @@ Freefall's own programs as you: its service on a random `127.0.0.1` port (no
 other machine can reach it), its executor, and its MCP bridge, all with a
 private home folder under your temporary folder and no keys. Deselecting
 Freefall or quitting the app stops all three. Because the executor runs inside
-Skydive Remote, macOS may treat it as Skydive Remote for Screen Recording and
+Moonlid, macOS may treat it as Moonlid for Screen Recording and
 Accessibility; it acts only while Freefall is selected, and only in Live
 mode.
 
@@ -562,4 +406,3 @@ the same gate as every other input. Unmodified MeowDisplay peers ignore them.
 Agent messages are an optional feature inside `skydive`, agreed in its hello:
 a phone that doesn't offer it never sees agents and keeps the virtual
 microphone only while Skydive or Manual desktop is selected.
-See `SKYDIVE_RESULTS.md` for what has and hasn't been tested.

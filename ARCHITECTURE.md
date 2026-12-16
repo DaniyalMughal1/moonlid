@@ -48,7 +48,7 @@ tracked — edit `project.yml`, never the generated project.
 
 | Target | Sources | Role |
 | --- | --- | --- |
-| `OpenSidecarMac` | `Mac/`, `Shared/`, `MacReceiver/` (minus its entry point and resources) | MeowDisplay: the sender, plus Use This Mac as a Display ([UNIFIED_MAC_APP.md](UNIFIED_MAC_APP.md)) |
+| `OpenSidecarMac` | `Mac/`, `Shared/`, `MacReceiver/` (minus its entry point and resources) | MeowDisplay: the sender, plus Use This Mac as a Display |
 | `OpenSidecariOS` | `iOS/`, `Shared/` (bundles `iOS/PrivacyInfo.xcprivacy`) | iPhone/iPad Receiver app |
 | Android Gradle app (`AndroidReceiver/`) | `AndroidReceiver/app/`, `AndroidReceiver/core/` | Android phone/tablet/foldable receiver, built with Gradle/JDK 17 (not XcodeGen) |
 | `OpenSidecarMacReceiver` | `MacReceiver/`, `Shared/`, a few `Mac/` utilities | Standalone Mac Receiver app, for macOS 12–13 and existing users |
@@ -115,9 +115,7 @@ tests and Android unit/emulator coverage.
 Android is **receiver-only** and does not support sending an Android desktop.
 Mirror, Extend, Window view, audio, touch controls and Remote Access are
 implemented. Android USB transport and certain advanced iOS customization
-controls are not implemented; see [PARITY.md](PARITY.md). Additional
-Android physical QA was explicitly waived for the 2.0 closed-testing
-release, **not reported as passed**.
+controls are unavailable on Android.
 
 ### Mac Receiver (`MacReceiver/`)
 
@@ -326,7 +324,7 @@ Sender's per-session Allow Input consent turns it on.
   Mac's network to wake it and then connects. It depends on supported
   hardware, Wake for Network Access and network conditions, and targets a
   logged-in Mac that has gone to sleep; it is not a general "wake from
-  anywhere" feature. See [Connections in the README](README.md#connections).
+  anywhere" feature. See [Connecting and reconnecting](SETUP.md#connecting-and-reconnecting).
 
 ### Route vs network protocol (TCP / QUIC)
 
@@ -416,15 +414,15 @@ hints and an in-memory cooldown. USB never uses QUIC.
 | Pairing, trust, TLS | `Shared/Pairing.swift`, `Shared/PairingSession.swift`, `Shared/TrustStore.swift`, `Shared/TLSConfigurator.swift` |
 | Remote Access / Wake & Connect | `Shared/RemoteEndpointStore.swift`, `Shared/WakeConnectCoordinator.swift`, `Mac/RemoteAccessSettingsView.swift`, `iOS/RemoteAccessSettingsView.swift` |
 | Mac Receiver | `MacReceiver/MacReceiver.swift` |
-| Localization | `*/Localizable.xcstrings`, [CONTRIBUTING.md](CONTRIBUTING.md#translations) |
+| Localization | `*/Localizable.xcstrings`, [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Targets / build settings | `project.yml` |
 | Tests | `MacTests/` (named `<Subject>Tests.swift`), `.github/workflows/tests.yml` |
 
 ## Related documents
 
 - [README.md](README.md) — features and getting started
-- [SETUP.md](SETUP.md) — building, signing, permissions
-- [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute, translations
+- [SETUP.md](SETUP.md) — connections and permissions
+- [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute
 - [PROTOCOL.md](PROTOCOL.md) / [COMPATIBILITY.md](COMPATIBILITY.md) — wire protocol and versioning
 - [SECURITY.md](SECURITY.md) — security model and vulnerability reporting
 - [SUPPORT.md](SUPPORT.md) — where to get help
@@ -432,7 +430,6 @@ hints and an in-memory cooldown. USB never uses QUIC.
 - [MULTI_DEVICE.md](MULTI_DEVICE.md) — per-device Mirror/Extend (maintainer reports multi-device functionality physically verified)
 - [RECEIVER_INPUT.md](RECEIVER_INPUT.md) — Mac Receiver keyboard and trackpad input, with two-Mac physical verification still outstanding (#12)
 - [WINDOW_MODE.md](WINDOW_MODE.md) — Window mode: tiles, switching, how the sender builds it
-- [RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md) / [PARITY.md](PARITY.md) — what each receiver can do, and where its settings live
+- [RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md) — what each receiver can do, and where its settings live
 - [TERMINOLOGY.md](TERMINOLOGY.md) — names and copy rules for the apps and docs
-- [UNIFIED_MAC_APP.md](UNIFIED_MAC_APP.md) — one Mac app for both roles: design, migration and its physical test checklist
 - [AndroidReceiver/README.md](AndroidReceiver/README.md) — Android build, architecture and tests

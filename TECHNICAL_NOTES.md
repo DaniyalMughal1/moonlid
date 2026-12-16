@@ -1,9 +1,6 @@
 # Technical Notes
 
-Platform research and architectural constraints behind MeowDisplay's
-roadmap. This is not a marketing page — it's the working reference for *why*
-certain roadmap items (headless support, cold boot, remote wake) are shaped
-the way they are, and what external prior art informed that shape.
+Technical background on virtual displays, capture permissions, sleep, and remote wake.
 
 For the product-level overview, see [README.md](README.md). For the wire
 protocol, see [PROTOCOL.md](PROTOCOL.md).
@@ -34,10 +31,7 @@ This is used deliberately and knowingly, not accidentally:
   be swapped without a wider rewrite.
 - Private APIs carry real compatibility and distribution risk: Apple can
   change or remove them without notice, and their use is a factor in Mac App
-  Store review (though not in notarized direct distribution, which is
-  MeowDisplay's actual near-term target — see [README.md](README.md#getting-started)).
-- If Apple ever exposes a supported public equivalent, MeowDisplay should
-  and would switch to it.
+  Store review.
 
 **Context, not a workaround for it:** Apple's own [Screen Sharing feature](https://support.apple.com/en-in/guide/mac-help/-mh14066/mac)
 lets a Mac view and control another Mac's screen over the network, including
@@ -136,9 +130,6 @@ packet. (AnyDesk's specific Wake-on-LAN help-center URL could not be
 resolved to a stable page at the time of writing — this describes the
 documented general mechanism, referenced conceptually, not a specific
 quoted page.)
-
-An integrated remote-WoL relay/router solution for MeowDisplay is **future**
-work, not planned for the near term — see [REMOTE_WAKE_ON_LAN.md](REMOTE_WAKE_ON_LAN.md#current-status).
 
 ## Reference implementations / related research
 
