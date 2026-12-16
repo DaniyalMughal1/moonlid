@@ -338,3 +338,79 @@ struct SkydiveMenuSection: View {
         }
     }
 }
+
+// MARK: Ready to close the lid?
+
+/// The closed-lid checklist (ClosedLidReadiness), refreshed every 2 s while shown.
+/// Buttons act only on this Mac and only when clicked.
+struct ClosedLidReadinessRows: View {
+    @ObservedObject var controller: SenderController
+    @ObservedObject var host: SkydiveHost
+    @State private var moveNote: String?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let items = host.readiness()
+            VStack(alignment: .leading, spacing: 6) {
+                Text(ClosedLidReadiness.isReady(items) ? "Ready to close the lid" : "Before you close the lid")
+                    .font(.subheadline.weight(.semibold))
+                ForEach(items) { item in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: symbol(item.level)).foregroundStyle(color(item.level))
+                            .accessibilityLabel(item.level == .ready ? "Done" : item.level == .caution ? "Check" : "To do")
+                        Text(item.text).font(.caption).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        action(item)
+                    }
+                }
+                if let moveNote { Text(moveNote).font(.caption).foregroundStyle(.secondary) }
+                Text("Close it on a hard, ventilated surface, never in a bag.").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func action(_ item: ReadinessItem) -> some View {
+        switch item.action {
+        case .startAvailability?:
+            Button("Start") { host.startAvailability() }.controlSize(.small)
+        case .moveWindows?:
+            let displays = Set(controller.sessions.compactMap { $0.sender.virtualDisplayID })
+            Menu("Move a Window") {
+                let windows = PhoneDisplayWindows.movable(to: displays)
+                if windows.isEmpty { Text("No other windows to move") }
+                ForEach(windows) { window in
+                    Button(window.label) { move(window, displays: displays) }
+                }
+            }
+            .controlSize(.small).fixedSize()
+        case .stayAwakeWithLidClosed?, .switchToExtend?, nil:
+            EmptyView()   // the switch below, or the iPhone's Extend button
+        }
+    }
+
+    private func move(_ window: PhoneDisplayWindows.Candidate, displays: Set<CGDirectDisplayID>) {
+        guard let display = displays.first else { moveNote = "No iPhone display to move it to."; return }
+        switch PhoneDisplayWindows.move(window, to: display) {
+        case .moved: moveNote = "Moved \(window.appName) to the iPhone display."
+        case .needsAccessibility: moveNote = "Moving windows needs Accessibility for Moonlid (Privacy & Security)."
+        case .windowGone: moveNote = "That window changed or closed. Try again."
+        case .refused: moveNote = "\(window.appName) didn't move. Drag it onto the iPhone display instead."
+        }
+    }
+
+    private func symbol(_ level: ReadinessItem.Level) -> String {
+        switch level {
+        case .ready: "checkmark.circle.fill"
+        case .caution: "exclamationmark.triangle.fill"
+        case .notReady: "circle"
+        }
+    }
+
+    private func color(_ level: ReadinessItem.Level) -> Color {
+        switch level {
+        case .ready: .green
+        case .caution: .orange
+        case .notReady: .secondary
+        }
+    }
+}

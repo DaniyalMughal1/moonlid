@@ -35,6 +35,10 @@ struct RemoteAccessSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 RemoteEndpointEditorView(controller: controller)
+                Text("Away from home, nothing can wake a sleeping Mac: keep it awake with Availability. No ports are opened to the internet and nothing goes through a hosted relay; both devices need the same private network, such as Tailscale.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section("Automatic") {

@@ -32,6 +32,14 @@ struct AutoConnectPolicy {
         knownIdentifiers.formUnion(identifiers)
     }
 
+    /// Forget: never an automatic attempt for these again until a new
+    /// pairing and session teach them back. Suppression stays too, so a
+    /// discovery already on its way can't beat the Forget.
+    mutating func forget(_ identifiers: Set<String>) {
+        knownIdentifiers.subtract(identifiers)
+        suppressedIdentifiers.formUnion(identifiers)
+    }
+
     /// Manual disconnect lasts for the current availability cycle. The
     /// controller supplies all known route/install aliases for the receiver.
     mutating func suppress(_ identifiers: Set<String>) {

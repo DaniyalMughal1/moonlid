@@ -52,3 +52,44 @@ struct MicSafetyTests {
         }
     }
 }
+
+struct MicSilenceCheckTests {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test func waitsThreeSecondsBeforeCallingItSilent() {
+        var check = MicSilenceCheck()
+        check.begin(at: t0)
+        check.observe(peak: 0.001)
+        #expect(check.verdict(now: t0.addingTimeInterval(1)) == .undecided)
+        #expect(check.verdict(now: t0.addingTimeInterval(3)) == .silent)
+    }
+
+    @Test func noBuffersIsNoAudio() {
+        var check = MicSilenceCheck()
+        check.begin(at: t0)
+        #expect(check.verdict(now: t0.addingTimeInterval(4)) == .noAudio)
+        #expect(MicSilenceCheck.message(.noAudio, input: "AirPods Pro")?.contains("AirPods Pro") == true)
+    }
+
+    @Test func anyRealSoundIsHearingEvenEarly() {
+        var check = MicSilenceCheck()
+        check.begin(at: t0)
+        check.observe(peak: 0.0005)
+        check.observe(peak: 0.02)
+        #expect(check.verdict(now: t0.addingTimeInterval(0.5)) == .hearing)
+        #expect(check.verdict(now: t0.addingTimeInterval(10)) == .hearing)
+        #expect(MicSilenceCheck.message(.hearing, input: nil) == nil)
+    }
+
+    @Test func notRunningDecidesNothingAndBeginResets() {
+        var check = MicSilenceCheck()
+        check.observe(peak: 0.5)
+        #expect(check.verdict(now: t0) == .undecided)
+        check.begin(at: t0)
+        check.observe(peak: 0.5)
+        check.end()
+        #expect(check.verdict(now: t0.addingTimeInterval(5)) == .undecided)
+        check.begin(at: t0)
+        #expect(check.loudest == 0 && check.buffers == 0)
+    }
+}

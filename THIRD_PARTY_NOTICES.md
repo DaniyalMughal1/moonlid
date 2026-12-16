@@ -132,7 +132,7 @@ metadata in the reviewed checkout's environment):
 | certifi | 2026.11.20 | **MPL-2.0** (file-level copyleft: ship its source or a link to it) |
 | typing-extensions | 4.16.0 | PSF-2.0 |
 | pillow | 13.0.0 | MIT-CMU |
-| pyobjc-core and the pyobjc frameworks (Cocoa, Quartz, ScreenCaptureKit, ApplicationServices, AVFoundation, CoreMedia, CoreAudio, CoreText) | 13.1 | MIT |
+| pyobjc-core and the pyobjc frameworks (Cocoa, Quartz, ScreenCaptureKit, ApplicationServices, AVFoundation, CoreMedia, CoreAudio, CoreText) | 13.1 | MIT (only the Cocoa package carries the license file, `pyobjc_framework_cocoa-13.1.dist-info/licenses/LICENSE.txt`; the same MIT text covers pyobjc-core and the other framework packages) |
 
 Also bundled, because Freefall's packager installs its local speech-to-text
 extra (this app transcribes with Apple's on-device recognizer instead, so

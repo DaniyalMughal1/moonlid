@@ -71,6 +71,12 @@ public struct SkydiveTrayView: View {
                 }
                 Text("\(power.sleep.summary) · \(power.power.sourceLabel)\(power.power.batteryPercent.map { " \($0)%" } ?? "") · Screen: \(power.panel)")
                     .font(.caption).foregroundStyle(.secondary)
+                if let readiness = power.readiness, tray.connectionLive {
+                    Label(readiness, systemImage: readiness.hasPrefix("Ready") ? "moon.fill" : "moon")
+                        .font(.caption)
+                        .foregroundStyle(readiness.hasPrefix("Ready") ? Color.green : Color.secondary)
+                        .accessibilityIdentifier("skydive.closedLidReadiness")
+                }
                 ForEach(power.mode == .restorationPending ? Array(power.pending.dropFirst()) : power.pending, id: \.self) { item in
                     Label(item, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                 }
@@ -171,7 +177,8 @@ public struct SkydiveTrayView: View {
                         } label: {
                             Text("\(choice.descriptor.label) · \(choice.readiness.label)")
                         }
-                        .disabled(choice.descriptor.id == state.selected)
+                        // The selected agent can be chosen again only to restart it.
+                        .disabled(choice.descriptor.id == state.selected && choice.readiness.isReady)
                     }
                     Divider()
                     Button("Add another agent (on the Mac)") {
@@ -313,6 +320,11 @@ public struct SkydiveTrayView: View {
             }
             if let problem = model.mic.problem {
                 Text(problem).font(.caption).foregroundStyle(.orange)
+            }
+            if model.mic.silent, !holding {
+                Button("Try Again") { model.micRetry() }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .accessibilityIdentifier("skydive.micRetry")
             }
             if model.agents.talksAsText {
                 Text("Hold to talk. When you let go, the Mac turns it into text on the Mac and puts it above for you to review. Nothing is sent until you tap Send.")

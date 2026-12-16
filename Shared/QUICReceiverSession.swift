@@ -593,7 +593,8 @@ enum QUICReceiverListener {
             let params = listenerParameters(quic: quic)
             let listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: QUICTransport.udpPort)!)
             guard context.install(listener) else { return }
-            listener.service = quicService(advertisementState: advertisementState, installID: installID,
+            listener.service = quicService(advertisementState: advertisementState,
+                                           discoveryTokens: StreamReceiver.discoveryTokens(),
                                            protocolVersion: advertisedProtocolVersion)
             let groups = context.groups
             listener.newConnectionGroupHandler = { [weak listener] group in
@@ -665,15 +666,16 @@ enum QUICReceiverListener {
         quic.initialMaxStreamsUnidirectional = 0
     }
 
-    /// `_meowdisp-q._udp`: `id`/`pv`/`qv` only — a capability HINT, never
-    /// trust, never the one-shot `cr` token.
-    static func quicService(advertisementState: ReceiverAdvertisementState, installID: String,
+    /// `_meowdisp-q._udp`: private tokens (`t`), `pv` and `qv` only — a
+    /// capability HINT, never trust, never the one-shot `cr` token, and
+    /// under the same random name as the media service.
+    static func quicService(advertisementState: ReceiverAdvertisementState, discoveryTokens: String,
                             protocolVersion: Int) -> NWListener.Service {
         var txt = NWTXTRecord()
-        for (key, value) in QUICDiscoveryHint.txtFields(installID: installID, protocolVersion: protocolVersion) {
+        for (key, value) in QUICDiscoveryHint.txtFields(discoveryTokens: discoveryTokens, protocolVersion: protocolVersion) {
             txt[key] = value
         }
-        return NWListener.Service(name: advertisementState.currentServiceName(),
+        return NWListener.Service(name: advertisementState.advertisedName,
                                   type: QUICTransport.bonjourServiceType, domain: nil, txtRecord: txt)
     }
 }

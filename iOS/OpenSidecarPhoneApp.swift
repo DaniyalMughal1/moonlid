@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import UIKit
 import Combine
+import SkydiveCore
 
 /// "iPad" or "iPhone" — so UI copy names the device the user is holding.
 @MainActor let deviceKind = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
@@ -2266,7 +2267,7 @@ private struct KeptSessionClipboardNoteView: View {
 }
 
 /// The home screen. Three things, top to bottom: who this is and one short
-/// status line; one card listing Macs (paired, then nearby ones to pair);
+/// status line; one card listing paired Macs, with Add Mac for a new one;
 /// and a quiet row of links with Settings & Help beneath it. Everything else
 /// (how to connect, this device's name, Remote Access, Forget) sits one tap
 /// away in a sheet or a menu, so nothing is lost and nothing shouts.
@@ -2279,6 +2280,7 @@ struct IdleView: View {
     var keptSession: KeptSessionHome?
     @State private var showRemoteAccessSetup = false
     @State private var showRemotePairing = false
+    @State private var showAddMac = false
     @State private var homeSheet: HomeSheet?
     @State private var remoteEditPeerID: String?
     /// Bumped when remote details change so the (non-observable) store is re-read.
@@ -2349,6 +2351,21 @@ struct IdleView: View {
             NavigationStack { RemotePairingView(receiver: receiver) }
                 .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: Binding(
+            // Out of the way while the code is on screen (the root shows it).
+            get: { showAddMac && receiver.pairingPrompt.pending == nil },
+            set: { presented in
+                guard !presented, receiver.pairingPrompt.pending == nil else { return }
+                showAddMac = false
+            })) {
+            NavigationStack {
+                AddMacView(receiver: receiver, onPairOverRemote: {
+                    showAddMac = false
+                    showRemotePairing = true
+                })
+            }
+        }
+        .onChange(of: receiver.pairingSuccessCount) { _ in showAddMac = false }
         .onChange(of: receiver.remotePairingState) { new in
             // Success feedback is transport-independent (see the root view);
             // this only closes the Remote sheet once pairing truly finished.
@@ -2378,6 +2395,8 @@ struct IdleView: View {
                                     set: { if !$0 { forgetConfirmation.cancel() } })) {
             Button("Forget", role: .destructive) {
                 forgetConfirmation.confirm { peerID in
+                    // A Connect still trying this Mac stops with its pairing.
+                    if wakeConnect.isRunning(forPeerID: peerID) { wakeConnect.cancel() }
                     receiver.forgetPeer(peerID)
                     receiver.pairingPrompt.cancel()
                     remoteRefresh += 1
@@ -2566,13 +2585,14 @@ struct IdleView: View {
 
     // MARK: Macs card
 
-    /// One row of the Macs card: a paired Mac (it may be nearby, reachable
-    /// over Remote, or neither) or a nearby Mac that isn't paired yet.
+    /// One row of the Macs card: a paired Mac. It may be nearby, reachable
+    /// over Remote, or neither. Macs this device isn't paired with are never
+    /// rows here: they appear only in Add Mac, while their owner pairs.
     private struct HomeMac: Identifiable {
         let id: String
         let name: String
-        /// The pin's peer ID; nil for a Mac that is not paired yet.
-        let peerID: String?
+        /// The pin's peer ID.
+        let peerID: String
         /// The Bonjour result while the Mac is visible on this network.
         let nearby: NWBrowser.Result?
         /// Logged in on the Mac but not in front: it can't share.
@@ -2580,49 +2600,26 @@ struct IdleView: View {
         let hasRemote: Bool
         /// The Mac says macOS blocks it from connecting to devices (Local Network privacy).
         var localNetworkBlocked = false
-        var isPaired: Bool { peerID != nil }
     }
 
-    /// Paired Macs first (by name), then nearby ones to pair. One row per
-    /// Mac: a paired Mac that is also nearby or has Remote details is one row.
+    /// Paired Macs, by name (`PairedMacList`).
     private func homeMacs() -> [HomeMac] {
         _ = remoteRefresh
         let remoteIDs = Set(RemoteEndpointStore.allPeerIDs(role: .receiverRole))
-        var nearbyPaired: [String: (result: NWBrowser.Result, switchedOut: Bool, title: String, blocked: Bool)] = [:]
-        var toPair: [HomeMac] = []
-        for group in receiver.nearbyMacGroups {
-            for session in group.sessions {
-                guard let result = receiver.discoveredMac(session) else { continue }
-                // Several people's sessions on one Mac (opt-in) read "Mac — Alex".
-                let title = group.isMultiSession
-                    ? SenderSessionAdvertisement.displayName(hostName: group.title, sessionLabel: session.rowTitle)
-                    : group.title
-                let switchedOut = session.availability == .switchedOut
-                if receiver.pairingMacIsPaired(result), let id = receiver.pairingMacPeerID(result) {
-                    if nearbyPaired[id] == nil { nearbyPaired[id] = (result, switchedOut, title, session.localNetworkBlocked) }
-                } else {
-                    toPair.append(HomeMac(id: "nearby-" + session.id, name: title, peerID: nil, nearby: result,
-                                          switchedOut: switchedOut, hasRemote: false))
-                }
-            }
+        let nearby = Dictionary(receiver.nearbyPairedMacs.map { ($0.peerID, $0) }, uniquingKeysWith: { first, _ in first })
+        let rows = PairedMacList.rows(pinned: TrustStore.shared.pinnedPeers())
+        return rows.map { row in
+            let near = nearby[row.peerID]
+            return HomeMac(id: "paired-" + row.peerID, name: row.name, peerID: row.peerID,
+                           nearby: near?.result, switchedOut: near?.availability == .switchedOut,
+                           hasRemote: remoteIDs.contains(row.peerID), localNetworkBlocked: near?.localNetworkBlocked ?? false)
         }
-        var paired: [HomeMac] = TrustStore.shared.pinnedPeers().map { peer in
-            let near = nearbyPaired[peer.peerID]
-            return HomeMac(id: "paired-" + peer.peerID, name: peer.displayName, peerID: peer.peerID,
-                           nearby: near?.result, switchedOut: near?.switchedOut ?? false,
-                           hasRemote: remoteIDs.contains(peer.peerID), localNetworkBlocked: near?.blocked ?? false)
-        }
-        // A paired Mac that is visible always gets a row, even if the pin
-        // list and the discovery record briefly disagree.
-        let listed = Set(paired.compactMap(\.peerID))
-        for (id, near) in nearbyPaired where !listed.contains(id) {
-            paired.append(HomeMac(id: "paired-" + id, name: near.title, peerID: id, nearby: near.result,
-                                  switchedOut: near.switchedOut, hasRemote: remoteIDs.contains(id),
-                                  localNetworkBlocked: near.blocked))
-        }
-        paired.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        return paired + toPair
     }
+
+    /// When this personally signed install stops opening (nil for App Store and TestFlight builds).
+    private static let installExpires: Date? = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        .flatMap { try? Data(contentsOf: $0) }
+        .flatMap(InstallExpiry.expirationDate(profile:))
 
     private var macsCard: some View {
         let macs = homeMacs()
@@ -2633,12 +2630,31 @@ struct IdleView: View {
                 .padding(.bottom, 8)
             if macs.isEmpty {
                 Divider()
-                lookingForMacsRow
+                noMacsRow
             } else {
                 ForEach(macs) { mac in
                     Divider()
                     macRow(mac)
                 }
+            }
+            Divider()
+            Button {
+                showAddMac = true
+            } label: {
+                Label("Add Mac", systemImage: "plus.circle")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .font(.subheadline)
+            .accessibilityIdentifier("addMac")
+            if let expiry = InstallExpiry.notice(expires: Self.installExpires, now: Date()) {
+                Label(expiry, systemImage: "clock.badge.exclamationmark")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("idle.installExpiry")
             }
             if let keptSession, macs.contains(where: { sessionRole($0) == .otherMacInSession }) {
                 Text("Disconnect from \(keptSession.macName) to connect to another.")
@@ -2670,17 +2686,13 @@ struct IdleView: View {
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    private var lookingForMacsRow: some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small)
-            Text("Looking for Macs on this Wi-Fi…")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 14)
-        .accessibilityElement(children: .combine)
+    private var noMacsRow: some View {
+        Text("No Macs yet. Tap Add Mac, then click Pair New Device in Moonlid on your Mac.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 14)
     }
 
     /// Pair over Remote and Remote Access setup: the card's last row.
@@ -2723,7 +2735,7 @@ struct IdleView: View {
     /// under it instead of squeezing it.
     private func macRow(_ mac: HomeMac) -> some View {
         // A paired Mac's short ID ("Nearby · ID 4F2A") tells same-named Macs apart.
-        let shortID = mac.peerID.flatMap { TrustStore.shared.shortID(peerID: $0) }
+        let shortID = TrustStore.shared.shortID(peerID: mac.peerID)
         let user = PairedMacUserName.name(peerID: mac.peerID)
         let subtitle = [macSubtitle(mac), user, shortID.map { String(localized: "ID \($0)") }].compactMap { $0 }
             .joined(separator: " · ").nilIfEmpty
@@ -2753,7 +2765,7 @@ struct IdleView: View {
         func controls() -> some View {
             HStack(spacing: 4) {
                 macPrimaryControl(mac)
-                if mac.isPaired { macMenu(mac) }
+                macMenu(mac)
             }
         }
         return ViewThatFits(in: .horizontal) {
@@ -2771,9 +2783,7 @@ struct IdleView: View {
 
     /// One word on where the Mac is, or the state of the current attempt.
     private func macSubtitle(_ mac: HomeMac) -> String? {
-        guard let peerID = mac.peerID else {
-            return mac.switchedOut ? String(localized: "Switched Out") : String(localized: "Not paired")
-        }
+        let peerID = mac.peerID
         if sessionRole(mac) == .current { return String(localized: "Connected") }
         // The Mac can see this iPhone but macOS won't let it connect back: say where to fix it.
         if mac.localNetworkBlocked {
@@ -2810,7 +2820,8 @@ struct IdleView: View {
 
     /// The line under the reason: what to check next. Only where the row shows that reason.
     private func remoteProblemHint(_ mac: HomeMac) -> String? {
-        guard let peerID = mac.peerID, sessionRole(mac) != .current, !mac.localNetworkBlocked,
+        let peerID = mac.peerID
+        guard sessionRole(mac) != .current, !mac.localNetworkBlocked,
               !wakeConnect.isRunning(forPeerID: peerID), wakeConnect.failed(forPeerID: peerID),
               let problem = remoteProblem(mac, peerID: peerID) else { return nil }
         var otherMacName: String?
@@ -2829,7 +2840,8 @@ struct IdleView: View {
     @ViewBuilder
     private func macPrimaryControl(_ mac: HomeMac) -> some View {
         let role = sessionRole(mac)
-        if let peerID = mac.peerID {
+        let peerID = mac.peerID
+        Group {
             if role == .current, let keptSession {
                 Button("Resume", action: keptSession.onResume)
                     .buttonStyle(.borderedProminent)
@@ -2851,11 +2863,6 @@ struct IdleView: View {
             } else {
                 connectButton(for: mac, peerID: peerID)
             }
-        } else if let result = mac.nearby, !mac.switchedOut, role == .available {
-            Button("Pair") { receiver.pairWithMac(result) }
-                .buttonStyle(.borderedProminent)
-                .accessibilityLabel(Text("Pair with \(mac.name)"))
-                .accessibilityInputLabels([Text("Pair with \(mac.name)"), Text("Pair")])
         }
     }
 
@@ -2912,8 +2919,9 @@ struct IdleView: View {
 
     /// Everything else you can do with a paired Mac.
     private func macMenu(_ mac: HomeMac) -> some View {
-        Menu {
-            if let peerID = mac.peerID {
+        let peerID = mac.peerID
+        return Menu {
+            Group {
                 // The Mac's Remote Access address (TERMINOLOGY.md: Address).
                 if mac.hasRemote {
                     Button("Edit Address…") { presentRemoteSettings(peerID: peerID) }
@@ -3089,8 +3097,8 @@ private struct HowToConnectSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     instructionRow("cable.connector", "Plug in the USB cable and open the Mac app")
-                    instructionRow("wifi", "Or, on the same Wi-Fi, choose this \(deviceKind) in the Mac app")
-                    instructionRow("hand.tap", "Or tap Connect next to a paired Mac")
+                    instructionRow("plus.circle", "New Mac? Click Pair New Device in Moonlid on the Mac, then tap Add Mac here")
+                    instructionRow("wifi", "Once paired, on the same Wi-Fi, tap Connect next to the Mac, or choose this \(deviceKind) in the Mac app")
                     instructionRow("network", "Away from your Mac's Wi-Fi? Turn on Tailscale on both devices, then choose Remote Access at the bottom of the Macs card.")
                     instructionRow("play.circle", "Keep this app open. The picture appears on its own.")
                 }
@@ -3171,11 +3179,11 @@ struct OnboardingView: View {
                         .accessibilityHidden(true)
 
                     VStack(spacing: 10) {
-                        Text("One more app to go")
+                        Text("Set up Moonlid")
                             .font(.title2.bold())
                             .multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)
-                        Text("You also need the **Moonlid Mac app**, open on your Mac.")
+                        Text("It works with the **Moonlid Mac app**. No account, driver or AI model is needed to use your Mac's desktop.")
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -3183,11 +3191,14 @@ struct OnboardingView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 14) {
-                        Label("Install the Moonlid Mac app on your Mac", systemImage: "1.circle.fill")
-                        Label("Connect the \(deviceKind) by USB, or join the same Wi-Fi", systemImage: "2.circle.fill")
-                        Label("Keep this app open — streaming starts on its own", systemImage: "3.circle.fill")
+                        Label("On your Mac, open Moonlid ▸ Devices and click Pair New Device", systemImage: "1.circle.fill")
+                        Label("Here, tap Add Mac and choose the name your Mac shows. Allow Local Network when asked. Or plug the \(deviceKind) into the Mac", systemImage: "2.circle.fill")
+                        Label("Check the codes on both screens match, then tap Codes Match", systemImage: "3.circle.fill")
+                        Label("You start by watching. Tap Request Control to use the pointer and keyboard; the Mac asks you to allow it", systemImage: "4.circle.fill")
+                        Label("For voice, open the Skydive tray (sparkles), choose Skydive, and pick your AirPods under Microphone", systemImage: "5.circle.fill")
                     }
                     .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(.secondarySystemBackground),

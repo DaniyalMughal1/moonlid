@@ -58,11 +58,27 @@ final class TrustStore: PeerTrustStoring, @unchecked Sendable {
         /// the same separation the two standalone apps had.
         static let macReceiverRole = Namespace(identityLabel: WireCrypto.identityKeychainLabel + ".receiver",
                                                pinService: WireCrypto.pinKeychainService + ".receiver")
+
+        #if DEBUG
+        /// Debug builds only: launched with `MOONLID_E2E_TRUST=<letters or
+        /// digits>`, the app uses a separate identity and pin set, so an
+        /// end-to-end test can't see, use or change the real pairings.
+        static var standardForProcess: Namespace {
+            guard let name = ProcessInfo.processInfo.environment["MOONLID_E2E_TRUST"],
+                  !name.isEmpty, name.count <= 32,
+                  name.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII })
+            else { return .standard }
+            return Namespace(identityLabel: standard.identityLabel + ".e2e." + name,
+                             pinService: standard.pinService + ".e2e." + name)
+        }
+        #else
+        static var standardForProcess: Namespace { .standard }
+        #endif
     }
 
     /// The sender's (and the iPhone/iPad app's) store: unchanged names, so
     /// existing identities and pins are found exactly as before.
-    static let shared = TrustStore(namespace: .standard)
+    static let shared = TrustStore(namespace: .standardForProcess)
 
     /// The store the receiver role uses (`StreamReceiver`, its pairing and
     /// QUIC listener, receiver settings). The same object as `shared` in

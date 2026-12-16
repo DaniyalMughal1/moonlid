@@ -27,6 +27,8 @@ public struct TrayMicView: Equatable, Sendable {
     public var problem: String?
     public var mac: MacMicStatusMessage?
     public var supported: Bool
+    /// The last press delivered no sound: offer Try Again.
+    public var silent = false
 
     public init(state: PhoneMicState = .muted(nil), level: Float = 0, routeSummary: String = "", inputs: [String: String] = [:],
                 selectedInputUID: String? = nil, problem: String? = nil, mac: MacMicStatusMessage? = nil, supported: Bool = false) {
@@ -67,6 +69,8 @@ public final class SkydiveTrayModel: ObservableObject {
     public var disconnect: () -> Void = {}
     public var micStart: (TalkMode) -> Void = { _ in }
     public var micStop: () -> Void = {}
+    /// Try Again after a silent press (explicit tap).
+    public var micRetry: () -> Void = {}
     /// The hold-to-talk button was let go: the utterance is complete (Freefall transcribes it).
     public var micRelease: () -> Void = {}
     public var micSelect: (String) -> Void = { _ in }

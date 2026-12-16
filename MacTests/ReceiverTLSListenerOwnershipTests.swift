@@ -94,14 +94,12 @@ final class ReceiverTLSListenerOwnershipTests: XCTestCase {
         XCTAssertEqual(state.currentServiceName(), "MeowDisplay")
     }
 
-    func testAdvertisementStateRenameReflectedInSnapshotAndServices() {
-        let state = ReceiverAdvertisementState(serviceName: "MeowDisplay")
+    func testAdvertisementStateRenameStaysOffTheNetwork() {
+        let state = ReceiverAdvertisementState(serviceName: "MeowDisplay", advertisedName: "Moonlid 7K3P")
         XCTAssertTrue(state.setServiceName("Jai's Mac"))
         XCTAssertEqual(state.currentServiceName(), "Jai's Mac")
-        XCTAssertEqual(state.mediaService(installID: "id-1", protocolVersion: 3).name, "Jai's Mac")
-        XCTAssertEqual(
-            state.pairingService(installID: "id-1", protocolVersion: 3, pairingProtocolVersion: 1).name,
-            "Jai's Mac")
+        // The name is for pairing and sessions; the network sees the random label.
+        XCTAssertEqual(state.mediaService(discoveryTokens: "", protocolVersion: 3).name, "Moonlid 7K3P")
     }
 
     func testAdvertisementStateSetServiceNameNoOpWhenUnchanged() {
@@ -111,32 +109,20 @@ final class ReceiverTLSListenerOwnershipTests: XCTestCase {
 
     func testAdvertisementStateMediaServiceTXTFieldsExact() {
         let state = ReceiverAdvertisementState(serviceName: "MeowDisplay")
-        let service = state.mediaService(installID: "install-abc", protocolVersion: 7)
+        let service = state.mediaService(discoveryTokens: "0123456789ab", protocolVersion: 7)
         XCTAssertEqual(service.type, "_opensidecar._tcp")
         XCTAssertNil(service.domain)
-        XCTAssertEqual(service.txtRecordObject?["id"], "install-abc")
+        XCTAssertNil(service.txtRecordObject?["id"])
+        XCTAssertEqual(service.txtRecordObject?["t"], "0123456789ab")
         XCTAssertEqual(service.txtRecordObject?["pv"], "7")
         XCTAssertNil(service.txtRecordObject?["cr"])
         XCTAssertNil(service.txtRecordObject?["pp"])
     }
 
-    func testAdvertisementStatePairingServiceTXTFieldsExactAndNeverIncludesCR() {
-        let state = ReceiverAdvertisementState(serviceName: "MeowDisplay")
-        _ = state.beginConnectRequest()
-        let service = state.pairingService(installID: "install-abc", protocolVersion: 7, pairingProtocolVersion: 13)
-        XCTAssertEqual(service.type, "_opendisplay-pair._tcp")
-        XCTAssertNil(service.domain)
-        XCTAssertEqual(service.txtRecordObject?["id"], "install-abc")
-        XCTAssertEqual(service.txtRecordObject?["pv"], "7")
-        XCTAssertEqual(service.txtRecordObject?["pp"], "13")
-        // The pairing service must never advertise the receiver-Connect token.
-        XCTAssertNil(service.txtRecordObject?["cr"])
-    }
-
     func testAdvertisementStateMediaServiceIncludesCRWhenTokenSet() {
         let state = ReceiverAdvertisementState(serviceName: "MeowDisplay")
         let token = state.beginConnectRequest()
-        let service = state.mediaService(installID: "install-abc", protocolVersion: 7)
+        let service = state.mediaService(discoveryTokens: "", protocolVersion: 7)
         XCTAssertEqual(service.txtRecordObject?["cr"], token)
     }
 
@@ -147,22 +133,23 @@ final class ReceiverTLSListenerOwnershipTests: XCTestCase {
         // A stale clear for the superseded first token must not clear the
         // newer one.
         XCTAssertFalse(state.clearConnectRequestIfCurrent(first))
-        XCTAssertNotNil(state.mediaService(installID: "id", protocolVersion: 1).txtRecordObject?["cr"])
+        XCTAssertNotNil(state.mediaService(discoveryTokens: "", protocolVersion: 1).txtRecordObject?["cr"])
     }
 
     func testAdvertisementStateValidClearRemovesToken() {
         let state = ReceiverAdvertisementState(serviceName: "MeowDisplay")
         let token = state.beginConnectRequest()
         XCTAssertTrue(state.clearConnectRequestIfCurrent(token))
-        XCTAssertNil(state.mediaService(installID: "id", protocolVersion: 1).txtRecordObject?["cr"])
+        XCTAssertNil(state.mediaService(discoveryTokens: "", protocolVersion: 1).txtRecordObject?["cr"])
     }
 
-    func testAdvertisementStateLatestSnapshotReflectsLatestNameAndToken() {
-        let state = ReceiverAdvertisementState(serviceName: "MeowDisplay")
+    func testAdvertisementStateLatestSnapshotReflectsLatestTokenButNotTheName() {
+        let state = ReceiverAdvertisementState(serviceName: "MeowDisplay", advertisedName: "Moonlid 7K3P")
         _ = state.setServiceName("Renamed")
         let token = state.beginConnectRequest()
-        let service = state.mediaService(installID: "id", protocolVersion: 1)
-        XCTAssertEqual(service.name, "Renamed")
+        let service = state.mediaService(discoveryTokens: "", protocolVersion: 1)
+        XCTAssertEqual(service.name, "Moonlid 7K3P")
+        XCTAssertEqual(state.currentServiceName(), "Renamed")
         XCTAssertEqual(service.txtRecordObject?["cr"], token)
     }
 }

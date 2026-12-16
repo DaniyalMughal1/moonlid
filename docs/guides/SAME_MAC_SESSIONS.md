@@ -6,6 +6,14 @@ about it, and what still needs two real logged-in accounts to confirm.
 
 These settings are opt-in. The session isolation rules below are covered by unit tests.
 
+> **Since private discovery** ([PROTOCOL.md §2.1a](../reference/PROTOCOL.md#21a-private-discovery)),
+> a Mac no longer advertises its name, its sessions' labels or the `hg`
+> digest to the network. The session name is still used when a device
+> pairs, so paired rows read "Family MacBook — Alex"; a switched-out session
+> still shows **Switched Out** on its paired devices (`ss` travels in the
+> presence advertisement). Grouping unpaired sessions under one Mac, below,
+> applies only to senders from before that change.
+
 ## What macOS allows (investigation)
 
 | Question | Finding | Evidence |

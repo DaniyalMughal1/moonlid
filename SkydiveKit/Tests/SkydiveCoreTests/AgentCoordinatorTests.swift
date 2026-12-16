@@ -18,6 +18,8 @@ final class FakeAgent: AgentAdapter {
     /// When set, `submit` waits here until resumed (to test serialization).
     var submitGate: CheckedContinuation<Void, Never>?
     var holdSubmits = false
+    /// What `readiness()` reports once the agent has been (re)started.
+    var readyAfterActivation: AgentReadiness?
 
     private(set) var activations = 0
     private(set) var deactivations = 0
@@ -33,6 +35,7 @@ final class FakeAgent: AgentAdapter {
     func activate() async throws {
         activations += 1
         if let activationError { throw activationError }
+        if let readyAfterActivation { ready = readyAfterActivation }
     }
     func deactivate() async { deactivations += 1 }
 

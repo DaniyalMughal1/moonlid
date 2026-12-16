@@ -18,8 +18,9 @@ struct FreefallPlanTests {
         var settings = FreefallSettings()
         settings.choose(.local(model: "qwen3-vl:4b"))
         let p = try plan(settings, secrets: ["OPENROUTER_API_KEY": "should-not-pass"])
-        #expect(p.serve.arguments == ["-I", "-B", "-u", "-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", "18765",
-                                      "--provider", "ollama:qwen3-vl:4b", "--decider", "local", "--stt", "whisper-local"])
+        #expect(p.serve.arguments == ["-I", "-B", "-u", "/tmp/sr-ff/skydive_freefall_serve.py", "serve", "--host", "127.0.0.1",
+                                      "--port", "18765", "--provider", "ollama:qwen3-vl:4b", "--decider", "local", "--stt", "whisper-local"])
+        #expect(p.serveShimPath.path == "/tmp/sr-ff/skydive_freefall_serve.py")
         for command in [p.serve, p.executor, p.mcp] {
             #expect(command.environment["HOME"] == "/tmp/sr-ff")
             #expect(command.environment["FREEFALL_PORT"] == "18765")
@@ -81,7 +82,7 @@ struct FreefallPlanTests {
         }
         let thinking = FreefallReliability.verdict(for: .local(model: "qwen3-vl:4b"),
                                                    digest: "a1b29c246319cdcb1f3842f36d29f198f737c0cf516ba1bcba34b1b974e87980")
-        #expect(thinking.reason == "Live stays off: qwen3-vl:4b landed 3 of 16 checks (needs 29 of 32)")
+        #expect(thinking.reason == "Live stays off: qwen3-vl:4b landed 3 of 32 checks (needs 29 of 32)")
         #expect(FreefallReliability.verdict(for: .local(model: "llava:7b"), digest: "x").reason
                 == "Live stays off: llava:7b hasn't been through the reliability check")
         #expect(!FreefallReliability.verdict(for: .demo, digest: nil).isAllowed)
@@ -118,6 +119,15 @@ struct FreefallPlanTests {
         settings.choose(.local(model: "qwen3-vl:4b-instruct"))
         let p = try plan(settings)
         #expect(p.executor.environment["FREEFALL_COORDINATE_SPACE"] == nil && p.mcp.environment["FREEFALL_COORDINATE_SPACE"] == nil)
+        // Moonlid's planner notes: for every model on this Mac, never for the demo or a cloud planner.
+        #expect(p.serve.environment[FreefallPlannerShim.notesVariable] == "local")
+        #expect(p.executor.environment[FreefallPlannerShim.notesVariable] == nil && p.mcp.environment[FreefallPlannerShim.notesVariable] == nil)
+        settings.choose(.local(model: "llava:7b"))
+        #expect(try plan(settings).serve.environment[FreefallPlannerShim.notesVariable] == "local")
+        settings.choose(.demo)
+        #expect(try plan(settings).serve.environment[FreefallPlannerShim.notesVariable] == nil)
+        settings.choose(.cloud(provider: "openrouter", model: "m"))
+        #expect(try plan(settings, secrets: ["OPENROUTER_API_KEY": "k"]).serve.environment[FreefallPlannerShim.notesVariable] == nil)
     }
 
     @Test func demoIsDryRunOnlyAndCloudNeedsAKey() throws {
@@ -354,6 +364,69 @@ struct FreefallEndToEndTests {
         #expect(task.reply?.model == model || task.preview?.model == model)
     }
 
+    /// The owner picks another model on the Mac while a task runs: that task
+    /// keeps the session (and model) it started with and is attributed to it,
+    /// no new task goes to the old model, and selecting Freefall again starts
+    /// a session with the new one under a new selection generation.
+    @Test(.enabled(if: !FreefallSource.available.isEmpty, "set SKYDIVE_FREEFALL_CHECKOUT or SKYDIVE_FREEFALL_BUNDLE"),
+          arguments: FreefallSource.available)
+    func aModelChangedMidTaskWaitsForTheOwnerToSelectFreefallAgain(source: FreefallSource) async throws {
+        final class Box { var settings = FreefallSettings(); var planned: [FreefallSettings.Planner?] = [] }
+        let home = try shortHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let box = Box()
+        box.settings.choose(.local(model: "model-a:1"))
+        let installation = source.installation!
+        let standIn = fixtures.appendingPathComponent("freefall_standin_executor.py").path
+        let agent = FreefallAgent(.init(
+            settings: { box.settings }, installation: { installation }, modelReadiness: { _ in .ready },
+            makePlan: { settings, installation in
+                box.planned.append(settings.planner)
+                guard let port = FreefallSupervisor.freePort() else { throw AgentError.transport("no port") }
+                return try FreefallLaunchPlan.make(installation: installation, settings: settings, port: port, home: home,
+                                                   modelEndpoint: .ollamaDefault, secrets: [:], testEnvironment: [:],
+                                                   testProvider: "fake:demo")
+            },
+            executorOverride: { command in
+                .command(.init(executable: installation.python, arguments: ["-I", "-B", standIn, Self.brainURL(command)],
+                               environment: command.environment, workingDirectory: command.workingDirectory))
+            },
+            liveRefusal: {
+                guard case .local(let model)? = box.settings.planner else { return nil }
+                return "Live stays off for \(model)"
+            }))
+        let c = await coordinator(agent)
+        defer { Task { @MainActor in await agent.deactivate() } }
+        #expect(c.phase == .ready, "\(c.phaseLabel)")
+        let first = c.generation
+        #expect(await c.submit(text: "show me a dry run", requestID: UUID(), generation: first, agent: .freefall).isOK)
+
+        // Mid-task, on the Mac: another model.
+        box.settings.choose(.local(model: "model-b:1"))
+        await c.refreshReadiness()
+        #expect(c.readiness[.freefall] == .needsFix("Select Freefall again to switch to model-b:1"))
+        try await waitForTerminal(c)
+        #expect(c.task?.preview == AgentPreview(proposal: "dry run finished, nothing was sent to your apps", model: "model-a:1",
+                                                lockedBecause: "Live stays off for model-a:1"))
+        // Nothing new goes to the old session, through the coordinator or the adapter itself.
+        let refused = await c.submit(text: "again", requestID: UUID(), generation: first, agent: .freefall)
+        #expect(refused.detail == "Select Freefall again to switch to model-b:1")
+        await #expect(throws: AgentError.notReady("Select Freefall again to switch to model-b:1")) {
+            try await agent.submit(text: "again", requestID: UUID())
+        }
+
+        // Selecting Freefall again: a new session on the new model, a new generation.
+        #expect(await c.select(.freefall).isOK)
+        #expect(c.generation > first)
+        #expect(box.planned == [.local(model: "model-a:1"), .local(model: "model-b:1")])
+        #expect(c.readiness[.freefall] == .ready)
+        #expect(await c.submit(text: "show me a dry run", requestID: UUID(), generation: first, agent: .freefall).isOK == false)
+        #expect(await c.submit(text: "show me a dry run", requestID: UUID(), generation: c.generation, agent: .freefall).isOK)
+        try await waitForTerminal(c)
+        #expect(c.task?.preview?.model == "model-b:1")
+        #expect(c.task?.preview?.lockedBecause == "Live stays off for model-b:1")
+    }
+
     @Test(.enabled(if: !FreefallSource.available.isEmpty, "set SKYDIVE_FREEFALL_CHECKOUT or SKYDIVE_FREEFALL_BUNDLE"),
           arguments: FreefallSource.available)
     func stopIsVerifiedAndALostExecutorFailsClosed(source: FreefallSource) async throws {
@@ -392,6 +465,106 @@ struct FreefallEndToEndTests {
         #expect(await c.select(.manual).isOK)
         for _ in 0..<40 where kill(pids[0], 0) == 0 { try await Task.sleep(for: .milliseconds(100)) }
         #expect(kill(pids[0], 0) != 0)
+    }
+}
+
+/// Moonlid's planner shim, run against the pinned Freefall (the checkout or
+/// the bundled runtime): what it changes in the service, and what it leaves.
+@Suite("Freefall planner shim")
+struct FreefallPlannerShimTests {
+    static let probe = #"""
+    import json, runpy, sys
+    shim = runpy.run_path(sys.argv[1], run_name="moonlid_planner_shim")
+    import freefall.commands as c
+
+    def read(line, space="pixels"):
+        p = c.LineParser(width=1280, height=800, space=space)
+        out = []
+        for item in p.feed(line + "\n") + p.flush():
+            out.append({"ok": isinstance(item, c.Command), "raw": item.raw, "args": getattr(item, "args", None)})
+        return out
+
+    import freefall.brain.loop as loop
+    import freefall.brain.prompt as prompt
+
+    def prompts():
+        kw = dict(platform="macos", app_client=True, draw=False)
+        return {"plan": loop.system_prompt("norm1000", **kw), "guide": loop.system_prompt("norm1000", guide=True, **kw)}
+
+    upstream = prompts()
+    before = read("click 590 567 [left]", "norm1000")
+    shim["apply"]({"SKYDIVE_PLANNER_NOTES": sys.argv[2]} if len(sys.argv) > 2 else {})
+    shim["apply"]({"SKYDIVE_PLANNER_NOTES": "local"})  # a second apply changes nothing
+    lines = ["click 590 567 [left]", "1. click 10 20 [right]", "click 10 20 [x2]", "click 10 20 [left|right|middle]",
+             "click 10 20 [middle] [x3]", 'type "[left]"', "click 10 20 left"]
+    now = prompts()
+    print(json.dumps({"before": before, "grid": read("click 590 567 [left]", "norm1000"),
+                      "after": {line: read(line) for line in lines},
+                      "planAdded": now["plan"][len(upstream["plan"]):] if now["plan"].startswith(upstream["plan"]) else None,
+                      "guideUnchanged": now["guide"] == upstream["guide"],
+                      "upstreamPromptUnchanged": prompt.system_prompt("norm1000", platform="macos", app_client=True, draw=False)
+                          == upstream["plan"],
+                      "notes": shim["LOCAL_NOTES"]}, default=str))
+    """#
+
+    struct Line: Decodable { var ok: Bool; var raw: String; var args: [String: JSONValue]? }
+    struct Probe: Decodable {
+        var before: [Line]; var grid: [Line]; var after: [String: [Line]]
+        var planAdded: String?; var guideUnchanged: Bool; var upstreamPromptUnchanged: Bool; var notes: String
+    }
+
+    func run(_ source: FreefallSource, notes: String?) throws -> Probe {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("srff-shim-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let shim = dir.appendingPathComponent(FreefallPlannerShim.fileName)
+        try Data(FreefallPlannerShim.source.utf8).write(to: shim)
+        let process = Process()
+        process.executableURL = source.installation!.python
+        process.arguments = ["-I", "-B", "-c", Self.probe, shim.path] + (notes.map { [$0] } ?? [])
+        process.environment = ChildEnvironmentBuilder.minimal(home: dir.path)
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        return try JSONDecoder().decode(Probe.self, from: data)
+    }
+
+    @Test(.enabled(if: !FreefallSource.available.isEmpty, "set SKYDIVE_FREEFALL_CHECKOUT or SKYDIVE_FREEFALL_BUNDLE"),
+          arguments: FreefallSource.available)
+    func bracketedClickOptionsAreReadAndNothingElseChanges(source: FreefallSource) throws {
+        let probe = try run(source, notes: nil)
+
+        // Unchanged Freefall refuses the bracket; with the shim it's a left click, on the grid as on pixels.
+        #expect(probe.before.map(\.ok) == [false])
+        #expect(probe.grid.map(\.raw) == ["click 755 453 left"])
+        func only(_ line: String) -> Line? { probe.after[line]?.count == 1 ? probe.after[line]?.first : nil }
+        #expect(only("click 590 567 [left]")?.raw == "click 590 567 left")
+        #expect(only("1. click 10 20 [right]")?.args?["button"] == .string("right"))
+        #expect(only("click 10 20 [x2]")?.args?["count"] == .number(2))
+        #expect(only("click 10 20 [middle] [x3]")?.raw == "click 10 20 middle x3")
+        // Anything that isn't one known option stays refused; other lines are untouched.
+        #expect(only("click 10 20 [left|right|middle]")?.ok == false)
+        #expect(only(#"type "[left]""#)?.args?["text"] == .string("[left]"))
+        #expect(only("click 10 20 left")?.raw == "click 10 20 left")
+        // Without the notes variable the planner's prompt is Freefall's own.
+        #expect(probe.planAdded == "")
+        #expect(probe.guideUnchanged && probe.upstreamPromptUnchanged)
+    }
+
+    @Test(.enabled(if: !FreefallSource.available.isEmpty, "set SKYDIVE_FREEFALL_CHECKOUT or SKYDIVE_FREEFALL_BUNDLE"),
+          arguments: FreefallSource.available)
+    func aLocalModelsPromptEndsWithTheNotesAndGuideIsLeftAlone(source: FreefallSource) throws {
+        let probe = try run(source, notes: "local")
+        #expect(probe.planAdded == probe.notes)
+        #expect(probe.notes.contains("click the field first, then type"))
+        #expect(probe.guideUnchanged, "Guide mode never types, so its prompt is Freefall's own")
+        #expect(probe.upstreamPromptUnchanged, "only the planner loop's prompt is wrapped")
+        // Notes are fixed text in the app: nothing in them comes from the phone or the task.
+        #expect(FreefallPlannerShim.source.contains(probe.notes.trimmingCharacters(in: .newlines)))
     }
 }
 

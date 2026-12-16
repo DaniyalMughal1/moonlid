@@ -155,7 +155,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSUIElement: true
         NSLocalNetworkUsageDescription: Moonlid connects to your iPhone, iPad, Android device or other Mac over your Wi-Fi network.
-        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp"]
+        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp", "_moonlid-mac._tcp"]
         # Skydive Remote: speech for agents that take text is recognized on this Mac only.
         NSSpeechRecognitionUsageDescription: When you hold to talk to an agent such as Freefall, your speech is turned into text on this Mac for you to review. Recognition stays on this Mac.
         LSApplicationCategoryType: public.app-category.utilities
@@ -251,7 +251,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSLocalNetworkUsageDescription: Moonlid Receiver advertises itself on the local network so another Mac can connect and use this Mac as a display.
-        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp"]
+        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp", "_moonlid-mac._tcp"]
         LSApplicationCategoryType: public.app-category.utilities
         # Sparkle: as the sender above, no feed, no key and an unstarted
         # updater (OpenSidecarMacReceiverApp), so it never updates from upstream.
@@ -316,6 +316,7 @@ targets:
       - Mac/StartupHandoffPolicy.swift
       - Shared/QUICTransportProtocol.swift
       - Shared/QUICReceiverSession.swift
+      - Shared/PrivateDiscovery.swift
       - Mac/AutoConnectPolicy.swift
       - Mac/KnownDeviceTargetPolicy.swift
       - Mac/ReconnectPolicy.swift
@@ -399,6 +400,10 @@ targets:
       - Shared/LockScreenFlow.swift
       - Mac/LockScreenControl.swift
       - Mac/DisplayCaptureSettings.swift
+      # Auto pacing's change detection (MacSender).
+      - Mac/ScreenChangeClassifier.swift
+      # The receiver's stall count (StreamReceiver).
+      - Shared/VideoStallCounter.swift
       - Mac/StreamingRestartLedger.swift
       - Mac/ShareableContentBroker.swift
       - Mac/InputInjector.swift
@@ -623,7 +628,7 @@ targets:
         # frameworks), so no non-exempt encryption. It does not mean the app
         # has no cryptography. Revisit if the cryptography ever changes.
         ITSAppUsesNonExemptEncryption: false
-        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp"]
+        NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp", "_moonlid-mac._tcp"]
         # "Audio, AirPlay, and Picture in Picture": required for the receiver's
         # Picture in Picture window to keep showing the stream in the background.
         UIBackgroundModes: [audio]

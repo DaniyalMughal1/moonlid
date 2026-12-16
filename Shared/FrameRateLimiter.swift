@@ -143,6 +143,12 @@ struct FrameAdmission {
         retryAt = nil
     }
 
+    /// A keyframe is owed (a reconnect, the receiver's request, a new
+    /// encoder): the next frame is admitted at once, whatever the pace.
+    mutating func resync() {
+        limiter.reset()
+    }
+
     private mutating func hold(now: TimeInterval) -> Decision {
         guard retryAt == nil else { return .hold(retryAt: nil) }
         let at = max(limiter.nextAdmission ?? now, now) + limiter.frameInterval
@@ -215,28 +221,40 @@ struct CursorPollCadence: Equatable {
 ///
 /// - Input from the receiver (touch, scroll, keys, pointer): the full cap
 ///   (30 by default) at once, held for `interactiveHold` after the last one.
-/// - The picture keeps changing without input (an agent writing text):
-///   `changingFPS`.
-/// - Nothing meaningful changed for `quietAfter`: `quietFPS`. A static
-///   screen sends nothing at all (`StaticFrameFilter`, and ScreenCaptureKit
-///   sends no frame for it).
+/// - The picture keeps changing meaningfully without input (an agent
+///   writing text, a window opening, a scroll): `changingFPS`.
+/// - Nothing meaningful changed for `quietAfter`: `quietFPS`.
+/// - Neither input nor a meaningful change for `idleAfter`: `idleFPS`, and
+///   the capture slows down too (`captureFPS`).
+///
+/// The sender decides what is meaningful (`ScreenChangeClassifier`): a
+/// caret, a clock's seconds or a spinner repaint one small place over and
+/// over, and don't count. Those changes still go out, at the current pace,
+/// and the admission's trailing edge sends the last one. A still screen
+/// sends nothing at all (`StaticFrameFilter`, and ScreenCaptureKit sends no
+/// frame for it).
 ///
 /// Steps up happen on the event itself; steps down only after a hold since
-/// the last event, so it can't oscillate faster than the holds. Only the
-/// sender's frame admission (`FrameAdmission`) follows it: the encoder and
-/// the capture stream stay configured for the cap, so a tap never rebuilds
-/// either. The admission's trailing edge still delivers the last change.
+/// the last event, so it can't oscillate faster than the holds. Every rate
+/// here is a ceiling under the encoder's rate: a fixed rate, the receiver's
+/// limit and heat still win when lower. A step changes the sender's frame
+/// admission (`FrameAdmission`), and entering or leaving idle changes the
+/// capture's frame interval (`DisplayCaptureSettings.pacedFPS`). The encoder
+/// stays configured for the cap, so a tap never rebuilds it.
 struct AutoFramePacing: Equatable {
-    enum Activity: String, Equatable { case interactive, changing, quiet }
+    enum Activity: String, Equatable { case interactive, changing, quiet, idle }
 
     static let interactiveHold: TimeInterval = 1.5
     static let quietAfter: TimeInterval = 3
+    static let idleAfter: TimeInterval = 10
     static let changingFPS = 15
     static let quietFPS = 5
-    /// A change smaller than this share of the frame (a blinking caret, a
-    /// clock's seconds) doesn't count as meaningful: it still goes out, at
-    /// the current pace, but doesn't wake the stream.
-    static let meaningfulAreaShare = 0.001
+    static let idleFPS = 2
+    /// The capture's rate while idle. ScreenCaptureKit then delivers at most
+    /// 10 frames a second instead of 60 (twice the rate, see
+    /// `DisplayCaptureSettings`), and a change after a pause still arrives
+    /// within 100 ms.
+    static let idleCaptureFPS = 5
 
     private(set) var activity: Activity = .interactive
     private var lastInputAt: TimeInterval
@@ -248,11 +266,6 @@ struct AutoFramePacing: Equatable {
         lastInputAt = now
     }
 
-    static func isMeaningful(dirtyArea: Double, frameArea: Double) -> Bool {
-        guard frameArea > 0 else { return true }
-        return dirtyArea / frameArea >= meaningfulAreaShare
-    }
-
     /// The frame rate for `activity` under `ceiling` (the encoder's rate,
     /// with every user, receiver, codec and heat limit already in it).
     func fps(ceiling: Int) -> Int {
@@ -261,7 +274,21 @@ struct AutoFramePacing: Equatable {
         case .interactive: return ceiling
         case .changing: return min(ceiling, Self.changingFPS)
         case .quiet: return min(ceiling, Self.quietFPS)
+        case .idle: return min(ceiling, Self.idleFPS)
         }
+    }
+
+    /// The rate the capture should run for; nil: the encoder's rate.
+    var captureFPS: Int? {
+        activity == .idle ? Self.idleCaptureFPS : nil
+    }
+
+    /// A new capture or a new receiver: back to the start state. Returns the
+    /// new activity when it changed.
+    mutating func restart(now: TimeInterval) -> Activity? {
+        lastInputAt = now
+        lastChangeAt = nil
+        return set(.interactive)
     }
 
     /// Receiver input. Returns the new activity when it changed.
@@ -274,7 +301,7 @@ struct AutoFramePacing: Equatable {
     mutating func noteChange(now: TimeInterval) -> Activity? {
         lastChangeAt = now
         if let stepped = tick(now: now) { return stepped }
-        return activity == .quiet ? set(.changing) : nil
+        return activity == .quiet || activity == .idle ? set(.changing) : nil
     }
 
     /// Steps down once a hold has passed. Call it now and then (each
@@ -287,6 +314,9 @@ struct AutoFramePacing: Equatable {
         case .changing:
             return recentlyChanged(now) ? nil : set(.quiet)
         case .quiet:
+            let lastEvent = max(lastInputAt, lastChangeAt ?? -.infinity)
+            return now - lastEvent >= Self.idleAfter ? set(.idle) : nil
+        case .idle:
             return nil
         }
     }
@@ -316,16 +346,33 @@ struct VideoWorkWindow: Equatable {
     /// Encoded video frames handed to the connection, and their bytes.
     var sent = 0
     var sentBytes = 0
+    /// Auto pacing only, of the captured frames: a meaningful change, a
+    /// change in a place that keeps repeating (caret, clock, spinner), and an
+    /// exact repeat of the picture last encoded (also in `staticSkipped`).
+    var meaningful = 0
+    var repeating = 0
+    var duplicates = 0
+    /// Auto pacing only: time spent comparing frames, in seconds.
+    var probeSeconds: TimeInterval = 0
 
+    /// `captureFPS`: the most frames a second the capture may deliver; nil
+    /// leaves it out. `autoChanges`: add the Auto counts. Fields are only
+    /// ever appended, so older log readers keep working.
     func logLine(seconds: TimeInterval, targetFPS: Int, reason: String, pace: String, heat: String,
-                 videoOn: Bool, encoderKbps: Int) -> String {
+                 videoOn: Bool, encoderKbps: Int, captureFPS: Int? = nil, autoChanges: Bool = false) -> String {
         let span = max(seconds, 0.001)
         let sentFPS = Double(sent) / span
         let sentKbps = Int((Double(sentBytes) * 8 / span / 1000).rounded())
-        return "videoWork: " + String(format: "%.1fs", seconds)
+        var line = "videoWork: " + String(format: "%.1fs", seconds)
             + " target=\(targetFPS)fps reason=\(reason) pace=\(pace) heat=\(heat) video=\(videoOn ? "on" : "off")"
             + " captured=\(captured) static=\(staticSkipped) encoded=\(encoded) sent=\(sent)"
             + " sentFps=" + String(format: "%.1f", sentFPS)
             + " sentKbps=\(sentKbps) encoderKbps=\(encoderKbps)"
+        if autoChanges {
+            line += " meaningful=\(meaningful) repeating=\(repeating) duplicate=\(duplicates)"
+                + " probeMs=" + String(format: "%.1f", probeSeconds * 1000)
+        }
+        if let captureFPS { line += " captureCap=\(captureFPS)" }
+        return line
     }
 }

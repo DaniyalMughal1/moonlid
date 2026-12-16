@@ -23,6 +23,9 @@ struct DisplayCaptureSettings: Equatable, Sendable {
     /// only carries Mac audio and keeps the capture lifecycle.
     var audioCarrierOnly: Bool
     var pixelFormat: OSType
+    /// Auto pacing's capture rate while idle (`AutoFramePacing.captureFPS`);
+    /// nil: `targetFPS`. Never raises the capture above `targetFPS`.
+    var pacedFPS: Int? = nil
 
     /// The Window view audio carrier: tiny and slow, so it costs next to nothing.
     static let carrierWidth = 64
@@ -38,14 +41,21 @@ struct DisplayCaptureSettings: Equatable, Sendable {
             : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     }
 
-    /// The frame interval ScreenCaptureKit is asked for. It's double the
-    /// target even though the source may run slower: asking for exactly
-    /// 1/fps makes SCK's rate limiter skip frames that arrive a hair early
-    /// (a beat frequency), measured at about 51 fps instead of 60 at parity.
+    /// The rate the capture runs for: the target, or Auto's lower idle rate.
+    static func captureFPS(targetFPS: Int, pacedFPS: Int?) -> Int {
+        max(min(targetFPS, pacedFPS ?? targetFPS), 1)
+    }
+
+    /// The most frames a second ScreenCaptureKit is asked for. It's double
+    /// the capture rate even though the source may run slower: asking for
+    /// exactly 1/fps makes SCK's rate limiter skip frames that arrive a hair
+    /// early (a beat frequency), measured at about 51 fps instead of 60 at parity.
+    var requestedFrameRate: Int {
+        audioCarrierOnly ? Self.carrierFPS : Self.captureFPS(targetFPS: targetFPS, pacedFPS: pacedFPS) * 2
+    }
+
     var minimumFrameInterval: CMTime {
-        audioCarrierOnly
-            ? CMTime(value: 1, timescale: Int32(Self.carrierFPS))
-            : CMTime(value: 1, timescale: Int32(max(targetFPS, 1) * 2))
+        CMTime(value: 1, timescale: Int32(requestedFrameRate))
     }
 
     var configuration: SCStreamConfiguration {

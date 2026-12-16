@@ -5,7 +5,7 @@ import SkydiveCore
 
 private let instruct = "qwen3-vl:4b-instruct"
 private let instructDigest = "84f7ed8042fa7cdbd902f7dcb7d0370e032095047cc3244179f263b77b5bc318"
-private let locked = "Live stays off: qwen3-vl:4b-instruct landed 25 of 32 checks (needs 29 of 32)"
+private let locked = "Live stays off: qwen3-vl:4b-instruct landed 28 of 32 checks (needs 29 of 32)"
 private let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
 
@@ -195,7 +195,7 @@ struct FreefallLockedTaskTests {
 
 @Suite("Freefall locked path never reaches input")
 struct FreefallLockedPathInputTests {
-    /// The measured instruct build (25 of 32) can't be put in Live, and a
+    /// The measured instruct build (28 of 32) can't be put in Live, and a
     /// stored Live setting can't launch: the executor only ever gets `--mode dry-run`.
     @Test func theMeasuredModelStaysInDryRunWhateverIsStored() throws {
         let install = FreefallInstallation(python: URL(fileURLWithPath: "/opt/ff/python/bin/python3"),

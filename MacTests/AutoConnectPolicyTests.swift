@@ -263,4 +263,17 @@ final class AutoConnectPolicyTests: XCTestCase {
         let fresh = policy.beginExplicitAttempt(logicalID: receiver, identifiers: [receiver], besideOwner: stale)
         XCTAssertTrue(policy.isCurrent(fresh), "a finished owner no longer holds the slot")
     }
+
+    /// Forget ends automatic reconnection for good: the device is no longer
+    /// known, and even its reappearance on the network starts nothing.
+    func testForgottenDeviceNeverReconnectsAutomatically() {
+        var policy = AutoConnectPolicy(knownIdentifiers: [receiver])
+        policy.forget([receiver])
+        XCTAssertFalse(policy.knownIdentifiers.contains(receiver))
+        policy.updateAvailableIdentifiers([])
+        XCTAssertNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver], hasSessionOwner: false))
+        // A new pairing and session teach it back.
+        policy.allowExplicitConnection([receiver])
+        XCTAssertNotNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver], hasSessionOwner: false))
+    }
 }

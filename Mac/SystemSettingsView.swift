@@ -58,8 +58,8 @@ struct SystemSettingsView: View {
                 // infer from discovery results and let the user check.
                 permissionRow(
                     "Local Network",
-                    granted: !controller.discovered.isEmpty,
-                    uncertain: controller.discovered.isEmpty,
+                    granted: controller.networkDiscoveryWorks,
+                    uncertain: !controller.networkDiscoveryWorks,
                     help: "Required for Wi-Fi mode. If no device appears in the Devices list, allow Moonlid under Privacy & Security → Local Network on this Mac AND on the device — and keep the Moonlid app open there.",
                     anchor: "Privacy_LocalNetwork"
                 )
@@ -99,6 +99,8 @@ struct SystemSettingsView: View {
                 // Skydive Remote: ∞ or timed availability, exact sleep state and restorations.
                 SkydiveAvailabilityRows(controller: controller, host: controller.skydive)
                 ClosedLidAvailabilityRow(controller: controller)
+                    .padding(.top, 4)
+                ClosedLidReadinessRows(controller: controller, host: controller.skydive)
                     .padding(.top, 4)
                 DisclosureGroup("Prefer Terminal?") {
                     VStack(alignment: .leading, spacing: 4) {

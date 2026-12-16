@@ -19,7 +19,7 @@ public final class FreefallAgent: AgentAdapter {
         public var executorOverride: ((FreefallLaunchPlan.Command) -> QuietChildHandle)?
         /// The owner's model server on this Mac, for a text-only reply (loopback by type).
         public var replyEndpoint: @MainActor () -> LoopbackEndpoint
-        /// Why Live is off for the chosen model, shown with a preview.
+        /// Why Live is off for the chosen model, read when a session starts and shown with its previews.
         public var liveRefusal: @MainActor () -> String?
         /// Sends the text-only request (swappable in tests).
         public var sendTextReply: @Sendable (LocalTextReplier, String) async throws -> AgentTextReply
@@ -45,9 +45,12 @@ public final class FreefallAgent: AgentAdapter {
     private let env: Environment
     public private(set) var supervisor: FreefallSupervisor?
     private var toolProblem: String?
-    /// The mode and planner the running session was started with.
-    private var runningMode: FreefallSettings.Mode?
-    private var runningPlanner: FreefallSettings.Planner?
+    /// The owner's settings the running session was started with.
+    private var running: FreefallSettings?
+    private var runningMode: FreefallSettings.Mode? { running?.mode }
+    private var runningPlanner: FreefallSettings.Planner? { running?.planner }
+    /// Why Live is off for the session's model, as it was when the session started.
+    private var runningRefusal: String?
     /// The current Dry-run task's preview or text reply.
     public private(set) var locked: FreefallLockedTask?
 
@@ -75,6 +78,8 @@ public final class FreefallAgent: AgentAdapter {
         guard model.isReady else { return model }
         if let toolProblem { return .needsFix(toolProblem) }
         guard let supervisor else { return .needsSetup("Select Freefall to start it") }
+        // A task still running keeps the session it started with; new tasks wait for a restart.
+        if supervisor.phase == .running, let why = changedSinceStart(settings) { return .needsFix(why) }
         switch supervisor.phase {
         case .running:
             switch supervisor.probe() {
@@ -102,8 +107,8 @@ public final class FreefallAgent: AgentAdapter {
         }
         supervisor.onApprovalChange = { [weak self] in self?.onApprovalChange?() }
         self.supervisor = supervisor
-        runningMode = settings.mode
-        runningPlanner = settings.planner
+        running = settings
+        runningRefusal = env.liveRefusal()
         try await supervisor.start()
         try await verifyTools()
     }
@@ -132,13 +137,36 @@ public final class FreefallAgent: AgentAdapter {
         locked = nil
         supervisor?.stop()
         supervisor = nil
-        runningMode = nil
-        runningPlanner = nil
+        running = nil
+        runningRefusal = nil
+    }
+
+    /// What the owner changed on the Mac since this session started that the
+    /// session can't take on while it runs: the model, the mode, what's captured
+    /// or which model server. Selecting Freefall again starts a new session.
+    private func changedSinceStart(_ settings: FreefallSettings) -> String? {
+        guard let running else { return nil }
+        if settings.planner != running.planner {
+            let name = switch settings.planner {
+            case .local(let model)?: model
+            case .cloud(_, let model)?: model
+            case .demo?: "the demo"
+            case nil: "no model"
+            }
+            return "Select Freefall again to switch to \(name)"
+        }
+        if settings.mode != running.mode { return "Select Freefall again for \(settings.mode.label) to apply" }
+        if settings.capture != running.capture || settings.server != running.server {
+            return "Select Freefall again for the new settings to apply"
+        }
+        return nil
     }
 
     public func submit(text: String, requestID: UUID) async throws -> String? {
         // A successful MCP reply must mean the session the Mac started, with its executor.
         try requireAttached()
+        // Never a new task on a model or mode the owner has since changed away from.
+        if let why = changedSinceStart(env.settings()) { throw AgentError.notReady(why) }
         let mode = runningMode ?? .dryRun
         let result = try await call(FreefallPin.runTask, ["text": .string(text), "mode": .string(mode.rawValue)])
         if result.isError { throw AgentError.rejected(Self.clean(result.text)) }
@@ -177,8 +205,9 @@ public final class FreefallAgent: AgentAdapter {
     /// usable plan becomes a text-only reply from the same local model.
     private func present(_ report: AgentTaskState, taskID: String) -> AgentTaskState {
         guard let locked, locked.taskID == taskID else { return report }
+        // Attributed to the session's own model, even if the owner has chosen another since.
         let decision = FreefallLockedOutcome.decide(state: report, planner: runningPlanner, mode: runningMode ?? .dryRun,
-                                                    stopRequested: locked.stopRequested, lockedBecause: env.liveRefusal())
+                                                    stopRequested: locked.stopRequested, lockedBecause: runningRefusal)
         let endpoint = env.replyEndpoint()
         let send = env.sendTextReply
         return locked.state(after: report, decision: decision) { model, text in

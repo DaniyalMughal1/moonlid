@@ -24,6 +24,8 @@ public final class PhoneMicStreamer: ObservableObject {
     @Published public private(set) var inputs: [MicInputChoice] = []
     @Published public private(set) var level: Float = 0
     @Published public private(set) var lastProblem: String?
+    /// The last press delivered no sound (MicSilenceCheck); the tray offers Try Again.
+    @Published public private(set) var silentInput = false
 
     /// Sends a control message on the paired session.
     public var sendControl: (MicControlMessage) -> Void = { _ in }
@@ -36,6 +38,8 @@ public final class PhoneMicStreamer: ObservableObject {
     public var sessionWillChange: (_ micActive: Bool) -> Void = { _ in }
 
     private var policy: PhoneMicPolicy
+    private var silenceCheck = MicSilenceCheck()
+    private var lastMode: TalkMode = .holdToTalk
     private let defaults: UserDefaults
     private static let selectedKey = "skydive.mic.selectedInputUID"
     #if os(iOS)
@@ -60,6 +64,8 @@ public final class PhoneMicStreamer: ObservableObject {
     /// Explicit user action (press, or the hands-free toggle).
     public func start(_ mode: TalkMode) {
         lastProblem = nil
+        silentInput = false
+        lastMode = mode
         #if os(iOS)
         MicPermission.request { [weak self] granted in
             guard let self else { return }
@@ -74,7 +80,14 @@ public final class PhoneMicStreamer: ObservableObject {
         #endif
     }
 
+    /// Try Again after silence: an explicit tap, so it restarts the same kind of press.
+    public func retry() {
+        if state.isLive { stop(.userMuted) }
+        start(lastMode)
+    }
+
     public func stop(_ reason: PhoneMicStop) {
+        silenceCheck.end()
         guard let generation = policy.stop(reason) else {
             state = policy.state
             return
@@ -149,6 +162,7 @@ public final class PhoneMicStreamer: ObservableObject {
                 Task { @MainActor in
                     guard let self, case .live(_, let live) = self.state, live == generation else { return }
                     self.level = max(peak, self.level * 0.6)
+                    self.silenceCheck.observe(peak: peak)
                     _ = self.sendPacket(data)
                 }
             }
@@ -157,10 +171,23 @@ public final class PhoneMicStreamer: ObservableObject {
                 try engine.start()
                 capture = engine
                 observe()
+                watchForSilence(generation)
             } catch {
                 lastProblem = "Microphone failed to start: \(error.localizedDescription)"
                 stop(.interruption)
             }
+        }
+    }
+
+    private func watchForSilence(_ generation: UInt32) {
+        silenceCheck.begin(at: Date())
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((MicSilenceCheck.window + 0.2) * 1_000_000_000))
+            guard let self, case .live(_, let live) = self.state, live == generation else { return }
+            let verdict = self.silenceCheck.verdict(now: Date())
+            guard let message = MicSilenceCheck.message(verdict, input: self.route?.inputName) else { return }
+            self.silentInput = true
+            self.lastProblem = message
         }
     }
 

@@ -244,6 +244,11 @@ covers it.
 - First contact requires **pairing**: both screens show a short
   authentication string (SAS) the user confirms (`Pairing.swift`,
   `PairingSession.swift`; Remote Access pairing in `RemotePairing.swift`).
+  On the local network the Mac offers pairing only while **Pair New
+  Device** is open (`MacDiscoveryAdvertisement`, `LocalPairingWindowRegistry`).
+- Local discovery is private (`PrivateDiscovery.swift`): advertisements carry
+  a random name and rotating tokens that only paired peers can resolve, never
+  a device name or install ID.
 - Remote input additionally requires per-receiver consent on the Mac.
 
 Details and threat-model limits: [SECURITY.md](../../.github/SECURITY.md). Handshake:

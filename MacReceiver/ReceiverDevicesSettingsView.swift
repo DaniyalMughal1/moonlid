@@ -31,16 +31,16 @@ private struct ReceiverDevicesPage: View {
 
             Section {
                 if unpairedNearby.isEmpty {
-                    ReceiverCaption("No unpaired Macs nearby")
+                    ReceiverCaption("No Mac open for pairing")
                 } else {
                     ForEach(unpairedNearby, id: \.endpoint) { result in
                         ReceiverNearbyMacRow(receiver: receiver, result: result)
                     }
                 }
             } header: {
-                Text("Nearby Macs")
+                Text("Add Mac")
             } footer: {
-                ReceiverCaption("Macs on this network running Moonlid. Pairing shows a code on both Macs — confirm only if they match. You can also start pairing from the other Mac's Devices list.")
+                ReceiverCaption("On the other Mac, open Moonlid ▸ Devices and click Pair New Device, then choose the name it shows. Pairing shows a code on both Macs — confirm only if they match.")
             }
         }
     }
@@ -247,8 +247,9 @@ enum ReceiverMacList {
         TrustStore.receiverRole.pinnedPeers()
     }
 
+    /// Macs whose owner has Pair New Device open: the only unpaired Macs listed.
     static func unpairedNearby(_ receiver: StreamReceiver) -> [NWBrowser.Result] {
-        receiver.discoveredMacs.filter { !receiver.pairingMacIsPaired($0) }
+        receiver.macsOpenForPairing
     }
 }
 
@@ -273,7 +274,7 @@ struct ReceiverPairedMacRow<Trailing: View>: View {
 
     var body: some View {
         let isConnected = receiver.connected && receiver.authenticatedPeerID == peerID
-        let isNearby = receiver.discoveredMacs.contains { receiver.pairingMacPeerID($0) == peerID }
+        let isNearby = receiver.nearbyPairedMacs.contains { $0.peerID == peerID }
         let canWake = WakeMetadataStore.metadata(forPeerID: peerID, role: .receiverRole)?.broadcastAddress != nil
         HStack(alignment: .firstTextBaseline) {
             Circle()
@@ -334,7 +335,7 @@ extension ReceiverPairedMacRow where Trailing == EmptyView {
     }
 }
 
-/// One unpaired Mac seen nearby, with Pair (confirmed by the pairing panel).
+/// One Mac open for pairing (Pair New Device), with Pair (confirmed by the pairing panel).
 struct ReceiverNearbyMacRow: View {
     @ObservedObject var receiver: StreamReceiver
     let result: NWBrowser.Result

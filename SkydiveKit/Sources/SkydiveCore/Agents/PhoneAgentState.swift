@@ -58,9 +58,11 @@ public struct PhoneAgentState: Equatable, Sendable {
 
     // MARK: Commands (nil when the Mac's last state doesn't allow it)
 
+    /// Another agent, or the selected one again while it isn't ready (the Mac
+    /// then restarts it with the owner's current settings).
     public func select(_ id: AgentID, requestID: UUID = UUID()) -> AgentCommand? {
-        guard let state, allows(.select), id != state.selected,
-              state.choices.contains(where: { $0.descriptor.id == id }) else { return nil }
+        guard let state, allows(.select), let choice = state.choices.first(where: { $0.descriptor.id == id }) else { return nil }
+        if id == state.selected, choice.readiness.isReady { return nil }
         return .select(agent: id, seenGeneration: state.generation, requestID: requestID)
     }
 

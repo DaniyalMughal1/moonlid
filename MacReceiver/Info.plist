@@ -28,6 +28,7 @@
 		<string>_meowdisp-q._udp</string>
 		<string>_opendisplay-pair._tcp</string>
 		<string>_opendisplay-mac-pair._tcp</string>
+		<string>_moonlid-mac._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Moonlid Receiver advertises itself on the local network so another Mac can connect and use this Mac as a display.</string>

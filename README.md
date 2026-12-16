@@ -26,11 +26,12 @@ folder under ~/Developer.
 Review scripts/install.sh, run it with --check, and explain any missing tools.
 Build and launch the Mac app, then help me sign and install the iPhone app.
 Guide me through Developer Mode, permissions, and pairing one step at a time.
-Let me handle sign-in and approvals. Ask before installing extra software or
+Let me handle sign-in and approvals. If the installer stops with a next
+command, ask me before running it. Ask before installing extra software or
 changing system settings. Help me control the desktop and set up my agent.
 ```
 
-A free Xcode Personal Team works. Run `scripts/install.sh --iphone` from the same folder every seven days to renew the iPhone app.
+A free Xcode Personal Team works. Its iPhone install lasts seven days: the iPhone app warns two days ahead, and `scripts/install.sh --iphone` from the same folder renews it. Running the installer again keeps your pairing and permissions.
 
 <a name="install-by-hand"></a>
 <details>
@@ -53,7 +54,8 @@ A free Xcode Personal Team works. Run `scripts/install.sh --iphone` from the sam
 
 ## Getting started
 
-1. Open Moonlid on both devices. Allow screen recording on the Mac and local network access on the iPhone. Pair only if the codes match.
+1. Open Moonlid on both devices. **Getting Started** on the Mac's Overview lists only the steps left. Allow screen recording on the Mac and local network access on the iPhone.
+   To pair, click **Pair New Device** on the Mac. On the iPhone, tap **Add Mac** and choose the name the Mac shows. The Mac offers pairing for two minutes, under a random name that's all others on the Wi-Fi can see. Confirm only if the codes match on both screens. A cable works too: plug the iPhone in and check the codes.
 2. Choose **Mirror** to see your Mac desktop. To interact, grant Moonlid Accessibility access on the Mac, allow input for this phone, then tap **Control** on the iPhone.
 3. Open the agent tray. **Manual Desktop** gives you direct control. Choose **Skydive** if you have it enabled in ChatGPT on your Mac. With [Freefall](docs/guides/SKYDIVE_SETUP.md#agents) and Ollama, a local model previews actions without executing them.
 
@@ -66,9 +68,21 @@ For Skydive, connect your AirPods to the iPhone. Install [BlackHole 2ch](https:/
 
 ## Closed lid
 
-Keep the MacBook plugged in on a hard, ventilated surface. Start **Availability** in Moonlid’s System settings. Choose **Extend**, move your windows to the iPhone display, and confirm you can see them before closing the lid.
+Keep the MacBook plugged in on a hard, ventilated surface. Start **Availability** in Moonlid’s System settings and choose **Extend**. The **Before you close the lid** list there checks power, the iPhone's Wi-Fi connection, live frames and sleep, and **Move a Window** puts your agent and TextEdit on the iPhone display. Close the lid only when it reads **Ready to close the lid**; the iPhone's tray shows the same line.
 
 > **Experimental.** Under **Settings → System → Availability**, enabling **Stay Awake with Lid Closed** changes sleep for the entire Mac. It can stay on after Moonlid quits or crashes. Never put the MacBook in a bag while it’s running.
+
+## Updating
+
+Update the Mac first, then the iPhone. In your Moonlid folder, run:
+
+```bash
+git pull
+scripts/install.sh --mac
+scripts/install.sh --iphone
+```
+
+Your pairing and permissions carry over. Until the Mac is updated, an updated iPhone finds it only over the cable.
 
 ## Recovery
 

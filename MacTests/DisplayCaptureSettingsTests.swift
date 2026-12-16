@@ -32,6 +32,36 @@ final class DisplayCaptureSettingsTests: XCTestCase {
         XCTAssertTrue(config.excludesCurrentProcessAudio)
     }
 
+    /// Idle Auto asks ScreenCaptureKit for fewer frames and keeps every
+    /// other setting; leaving idle restores the full rate.
+    func testAutoIdleSlowsTheCaptureAndKeepsTheRest() {
+        var settings = mirror(fps: 30)
+        XCTAssertEqual(settings.configuration.minimumFrameInterval, CMTime(value: 1, timescale: 60))
+        settings.pacedFPS = AutoFramePacing.idleCaptureFPS
+        let config = settings.configuration
+        XCTAssertEqual(config.minimumFrameInterval, CMTime(value: 1, timescale: 10))
+        XCTAssertEqual(settings.requestedFrameRate, 10)
+        XCTAssertEqual(config.width, 2796)
+        XCTAssertEqual(config.height, 1290)
+        XCTAssertFalse(config.showsCursor)
+        XCTAssertTrue(config.capturesAudio)
+        XCTAssertEqual(config.queueDepth, 8)
+        settings.pacedFPS = nil
+        XCTAssertEqual(settings.configuration.minimumFrameInterval, CMTime(value: 1, timescale: 60))
+    }
+
+    func testThePacedRateNeverRaisesTheCapture() {
+        XCTAssertEqual(DisplayCaptureSettings.captureFPS(targetFPS: 30, pacedFPS: nil), 30)
+        XCTAssertEqual(DisplayCaptureSettings.captureFPS(targetFPS: 30, pacedFPS: 5), 5)
+        XCTAssertEqual(DisplayCaptureSettings.captureFPS(targetFPS: 4, pacedFPS: 5), 4, "a lower target wins")
+        XCTAssertEqual(DisplayCaptureSettings.captureFPS(targetFPS: 0, pacedFPS: nil), 1)
+        var carrier = mirror()
+        carrier.audioCarrierOnly = true
+        carrier.pacedFPS = 5
+        XCTAssertEqual(carrier.configuration.minimumFrameInterval, CMTime(value: 1, timescale: 2),
+                       "the Window view carrier keeps its own rate")
+    }
+
     func testWindowViewStreamOnlyCarriesAudio() {
         var settings = mirror()
         settings.audioCarrierOnly = true

@@ -87,9 +87,12 @@ public struct PowerStatusMessage: Codable, Equatable, Sendable {
     public var streaming: String
     public var mic: String
     public var lastEnd: String?
+    /// "Ready to close the lid" or the first thing to do (ClosedLidReadiness). Absent from older Macs.
+    public var readiness: String?
 
     public init(mode: Mode, since: Date?, deadline: Date?, pending: [String], power: PowerSnapshot, sleep: SleepStateReport,
-                panel: String, keyboard: String, display: String, streaming: String, mic: String, lastEnd: String?) {
+                panel: String, keyboard: String, display: String, streaming: String, mic: String, lastEnd: String?,
+                readiness: String? = nil) {
         self.mode = mode
         self.since = since
         self.deadline = deadline
@@ -102,6 +105,7 @@ public struct PowerStatusMessage: Codable, Equatable, Sendable {
         self.streaming = streaming
         self.mic = mic
         self.lastEnd = lastEnd
+        self.readiness = readiness
     }
 
     public static func mode(of state: AvailabilityState) -> (Mode, Date?, Date?, [String]) {

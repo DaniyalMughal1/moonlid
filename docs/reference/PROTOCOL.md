@@ -102,14 +102,15 @@ anything else in this document.
 The receiver advertises a Bonjour (mDNS/DNS-SD) service:
 
 * **Type:** `_opensidecar._tcp`
-* **Name:** a human-readable, user-editable device name (defaults to the
-  device's name). The name is display-only. It MUST NOT be used as a device
-  identity: users rename devices, and two devices can share a name.
+* **Name:** a random label such as `Moonlid 7K3P`, new each launch
+  (see 2.1a). It carries no person's or device's name. Receivers before
+  private discovery advertised their user-editable device name here.
 * **TXT record keys:**
 
 | Key | Value | Since | Meaning |
 |---|---|---|---|
-| `id` | UUID string | pv 1 era | Stable per-install identity. MUST equal the `id` later sent in `hello`. Lets a sender recognize "same device, different transport/name". |
+| `t` | comma-separated 12-hex-digit tokens | private discovery | Recognition tokens for the senders this receiver is paired with (2.1a). Absent when it is paired with none. |
+| `id` | UUID string | pv 1 era, removed | Older receivers: a stable per-install identity. Current receivers never advertise it; senders still read it from older ones. |
 | `pv` | decimal integer as string, e.g. `"3"` | pv 2 | The receiver's protocol version. Absent means `pv` 1. Lets a sender evaluate compatibility before dialing. |
 
 Senders MUST tolerate an absent TXT record and absent keys (pre-`pv` 2
@@ -120,23 +121,62 @@ peers present persistent self-signed P-256 certificates and verify the leaf
 SubjectPublicKeyInfo against their stored peer pin. A failed handshake,
 missing pin, or changed key is terminal and MUST NOT retry as plaintext.
 
-An unpaired pv 11 receiver also advertises `_opendisplay-pair._tcp` on TCP
-port 9002. It conveys discovery, not trust, and carries no secret.
-The Mac sender advertises `_opendisplay-mac-pair._tcp` while running so the
-receiver can present the product's primary "nearby Mac → Pair" flow. Both
-pairing advertisements carry `id` and `pv` discovery metadata (and the
-`pp` pairing-version hint), never a secret.
+Current receivers listen for pairing on TCP port 9002 but no longer
+advertise `_opendisplay-pair._tcp`, and they answer pairing only over the
+cable (USB: connections that arrive through usbmux on loopback). A pairing
+request from the network is closed without a reply.
 
-When several people are logged in to one Mac, each person's sender may opt
-in to four more `_opendisplay-mac-pair._tcp` TXT keys so receivers can list
-one Mac with its login sessions (additive, no `pv` change; see
-[SAME_MAC_SESSIONS.md](../guides/SAME_MAC_SESSIONS.md)): `hg` (16 lowercase hex
-digits, the same on every session of one Mac), `hn` (the Mac's name), `sl`
-(the session's chosen label, at most 32 characters) and `ss` (`a` while
-that login session is on the console, `i` while it is switched out). Like
-everything in TXT they are unauthenticated: receivers use them only to
-arrange and label rows, MUST NOT let them affect pairing, pins, admission
-or input, and MUST ignore all four when any is malformed or `id` is absent.
+### 2.1a Private discovery
+
+Anyone on a shared network sees every Bonjour advertisement. Moonlid's
+advertisements therefore name nobody and carry nothing a stranger can
+follow from launch to launch.
+
+**Pair New Device.** The Mac sender advertises `_opendisplay-mac-pair._tcp`
+only while its owner has Pair New Device open: at most 120 seconds, closed
+early by Cancel or a successful pairing. The instance name is a random
+label shown on the Mac (`Moonlid 7K3P`; the alphabet leaves out 0, O, 1, I
+and L). TXT: `pv`, the `pp` pairing-version hint, `pw` = `1` (the window is
+open) and `lnd` = `1` when macOS denies the Mac Local Network access. No
+computer name, person's name or install id. The window admits one pairing
+attempt at a time (2.3); outside it the Mac has no pairing listener at all.
+Receivers list an advertisement for pairing only when it carries `pw` = `1`,
+and never choose one for the user, even when only one is listed.
+
+**Presence.** While it is paired with at least one receiver and may share,
+the Mac sender advertises `_moonlid-mac._tcp`: a random name new each
+launch, `pv`, `t` (below), and the display-only hints `lnd` and `ss` = `i`
+(its login session is switched out). The listener behind it accepts no
+connections. Receivers use it to show a paired Mac as nearby.
+
+**Tokens.** Each side of a pair derives
+
+    pairKey = SHA-256("moonlid.private-discovery.v1" ‖ len‖SPKI_a ‖ len‖SPKI_b)
+
+where SPKI_a sorts before SPKI_b (bytewise) and each length is 4 bytes
+big-endian. The advertiser publishes, for each pinned peer,
+
+    token = hex(HMAC-SHA256(pairKey, role ‖ epoch)[0..<6])
+
+with role `0x01` for a Mac sender and `0x02` for a receiver, and epoch =
+floor(Unix time / 600) as 8 bytes big-endian. TXT `t` holds the sorted
+tokens, comma-separated, at most 16. A peer recognizes the advertiser by
+recomputing the token for each of its own pins in the current epoch and
+the one either side. Only the two pinned identities can compute a pair's
+token; it changes every 10 minutes and reveals nothing to anyone else.
+A token only says which pinned peer to try: the connection still
+authenticates with pinned mutual TLS (2.1), and a match is never trust.
+
+**Compatibility.** Senders keep reading `id` from older receivers, so an
+older receiver stays reachable from a current Mac. An older sender finds a
+current receiver over USB but not over Wi-Fi: update the Mac first. An
+older receiver lists a current Mac only while Pair New Device is open.
+
+Same-Mac session grouping (`hg`, `hn`, `sl` in
+[SAME_MAC_SESSIONS.md](../guides/SAME_MAC_SESSIONS.md)) is no longer advertised: it
+named the Mac and its people to the whole network. Receivers still accept
+the keys from older senders, only to arrange rows, and they never affect
+pairing, pins, admission or input.
 
 ### 2.2 USB (Apple devices)
 
@@ -164,7 +204,13 @@ and its certificate must present that peer's current pin.
 
 ### 2.2a Android receivers
 
-The official Android receiver uses binding 2.1 unchanged: the same Bonjour
+The Android receiver inherited from upstream is not part of Moonlid's
+releases and still uses discovery from before 2.1a: it advertises its
+device name and `id`, and its pairing listener answers the network. A Mac
+lists it only once paired, and lists it for pairing never; Android pairs
+from its side while the Mac's Pair New Device window is open.
+
+Otherwise it uses binding 2.1 unchanged: the same Bonjour
 service types and TXT keys (published through the platform's DNS-SD), the
 same pinned mutual-TLS 1.3 media listener on TCP 9001 and pairing listener
 on TCP 9002, and the same `_opendisplay-mac-pair._tcp` browse for its
@@ -199,8 +245,9 @@ frames the knock byte-for-byte as `fixtures/remote/knock-frame-vectors.json`
 
 ### 2.3 First pairing (pairing version 13)
 
-The pairing listener (port 9002) is reachable by anyone on the network, so
-before any code is shown the initiator commits to its hello:
+The pairing listener can be reached by others on the network while it is
+open (a Mac's Pair New Device window), so before any code is shown the
+initiator commits to its hello:
 
 1. The initiator sends `helloCommit`: the SHA-256 of its hello's canonical
    encoding under the domain `MeowDisplay-Pairing-HelloCommit-v13` (role,
@@ -251,8 +298,8 @@ sender first picks the route exactly as before, then TCP or QUIC inside it.
 advertises `_meowdisp-q._udp` with the SAME instance name as its
 `_opensidecar._tcp` service, on **UDP 9001** (`QUICTransport.udpPort`; TCP
 and UDP port spaces are separate, so TCP 9001 is unchanged). Its TXT record
-carries only `id`, `pv` and `qv` (the QUIC application framing version,
-currently `1`). It is a reachability/capability **hint**: it never
+carries only `t` (2.1a), `pv` and `qv` (the QUIC application framing
+version, currently `1`); older receivers sent `id` in place of `t`. It is a reachability/capability **hint**: it never
 establishes trust, is never persisted as capability, and never carries the
 one-shot `cr` connect-request token (which stays on `_opensidecar._tcp`, so
 one user action is handled once). A Remote Access endpoint hint reaches QUIC

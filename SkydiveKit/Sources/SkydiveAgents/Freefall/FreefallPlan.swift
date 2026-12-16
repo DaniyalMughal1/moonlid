@@ -180,6 +180,8 @@ public struct FreefallLaunchPlan: Equatable, Sendable {
     }
     public var mcp: Command
     public var shimPath: URL
+    /// Freefall's service with Moonlid's planner adjustments (`FreefallPlannerShim`).
+    public var serveShimPath: URL
 
     public var brainURL: String { "ws://127.0.0.1:\(port)/v1/session" }
     public var controlSocket: URL { home.appendingPathComponent(".freefall/control-\(port).sock") }
@@ -247,16 +249,20 @@ public struct FreefallLaunchPlan: Equatable, Sendable {
         serveEnv["FREEFALL_OLLAMA_BASE_URL"] = modelEndpoint.url.appendingPathComponent("v1").absoluteString
         serveEnv["FREEFALL_GROUNDER"] = "" // element lookups use Accessibility only, no remote grounder
         serveEnv["FREEFALL_MODELS_DIR"] = home.appendingPathComponent("speech-models").path
-        // How Freefall reads this model's clicks (Freefall's coordinate_space setting).
+        // How Freefall reads this model's clicks (Freefall's coordinate_space setting),
+        // and Moonlid's notes for a model on this Mac (FreefallPlannerShim).
         if case .local(let model) = planner {
             let space = FreefallModelProfile.profile(for: model).coordinateSpace
             if space != .auto { serveEnv["FREEFALL_COORDINATE_SPACE"] = space.rawValue }
+            serveEnv[FreefallPlannerShim.notesVariable] = "local"
         }
         serveEnv.merge(keys) { _, new in new }
 
         let python = installation.python
+        // `freefall serve`, through the planner shim (it runs Freefall's own CLI after its adjustments).
+        let serveShim = home.appendingPathComponent(FreefallPlannerShim.fileName)
         let serve = Command(executable: python,
-                            arguments: ["-I", "-B", "-u", "-m", "freefall.cli", "serve", "--host", "127.0.0.1", "--port", String(port),
+                            arguments: ["-I", "-B", "-u", serveShim.path, "serve", "--host", "127.0.0.1", "--port", String(port),
                                         "--provider", provider, "--decider", "local", "--stt", "whisper-local"],
                             environment: serveEnv, workingDirectory: home)
 
@@ -270,7 +276,8 @@ public struct FreefallLaunchPlan: Equatable, Sendable {
 
         let shim = home.appendingPathComponent("skydive_freefall_mcp.py")
         let mcp = Command(executable: python, arguments: ["-I", "-B", "-u", shim.path], environment: base, workingDirectory: home)
-        return FreefallLaunchPlan(port: port, home: home, serve: serve, executor: executor, mcp: mcp, shimPath: shim)
+        return FreefallLaunchPlan(port: port, home: home, serve: serve, executor: executor, mcp: mcp, shimPath: shim,
+                                  serveShimPath: serveShim)
     }
 }
 

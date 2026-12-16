@@ -11,7 +11,7 @@ enum ProjectLinks {
 
     /// Where Moonlid comes from, under About on every app. Historical credit
     /// only: neither project endorses or is affiliated with Moonlid.
-    static let credit = String(localized: "Moonlid is an independent fork of MeowDisplay v2.2.0 and builds on OpenDisplay by Philip Poloczek. Free software under the GNU GPL v3.")
+    static let credit = String(localized: "Moonlid is an independent fork of MeowDisplay v2.2.0 and builds on OpenDisplay by Philip Poloczek. Free software under the GNU GPL v3, with no warranty.")
 
     /// The source repository and project page: how to get, update and
     /// report issues for every Moonlid app.

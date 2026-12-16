@@ -19,10 +19,16 @@ reopen the app.
 
 ## Pairing
 
-On first connection between a Mac and a device, both sides display a short
-authentication code (SAS). Confirm it matches on both ends before accepting
-— this is what pins the encrypted session to that specific peer going
-forward. See [PROTOCOL.md](../reference/PROTOCOL.md) for the underlying handshake.
+On the Mac, open Settings → Devices and click **Pair New Device**. For two
+minutes the Mac offers pairing on the local network under a random name such
+as "Moonlid K7QX", shown on the Mac. On the iPhone, tap **Add Mac** and choose
+that name. Over USB, plug the device in instead: the Mac starts pairing.
+
+Both sides then display a short authentication code (SAS). Confirm it matches
+on both ends before accepting — this is what pins the encrypted session to
+that specific peer going forward. Cancel, a rejected or mismatched code, or
+the end of the two minutes saves nothing. See [PROTOCOL.md](../reference/PROTOCOL.md) for
+the underlying handshake.
 
 ## USB setup (iPhone and iPad)
 
@@ -37,8 +43,11 @@ tunnel tools needed.
 ## LAN / WiFi setup
 
 Both devices need Local Network permission (see above) and must be on the
-same WiFi network. The receiving device advertises itself over Bonjour; pick
-it from the Connection menu on the Mac.
+same WiFi network. Paired devices recognize each other by short codes that
+change every 10 minutes; anyone else on the network sees only an anonymous
+"Moonlid" name with four random letters. Pick the device under Known Devices
+on the Mac, or tap **Connect** next to the Mac on the iPhone. Both apps need
+Moonlid 0.2 or later for this; update the Mac first.
 
 ## Remote Access / Tailscale setup
 
@@ -214,13 +223,10 @@ automatically after you log in.
   open **Settings & Help** → **Diagnostics** → **Connection Log**.
 - **Pairing fails / trust reset**: forget the device in the app's device
   list and pair again.
-- **An already-paired device shows "Pair" instead of Connect/Wake & Connect**:
-  a known, intermittent issue — the underlying trust check
-  (`TrustStore.hasPin(peerID:)` against the Bonjour-advertised peer ID) is
-  correct by inspection and hasn't been reliably reproduced. If it happens:
-  don't re-pair unnecessarily if you believe trust should still exist; quit
-  and reopen the app on both sides first, and only forget/re-pair the device
-  if it persists after that.
+- **A paired device isn't found on Wi-Fi**: make sure both apps are
+  Moonlid 0.2 or later (an older Mac reaches an updated iPhone only over
+  the cable). Quit and reopen the app on both sides before you forget and re-pair
+  the device.
 - **Connection fails generally**: confirm both devices are on the expected
   route (same WiFi network for LAN, a data-capable cable for USB, or a live
   Tailscale/remote endpoint for Remote Access — see below), and that Local

@@ -4,10 +4,12 @@
 
 To report privately: open the [Moonlid GitHub repository](https://github.com/DaniyalMughal1/moonlid) → **Security** → **Report a vulnerability**. Don't include secrets, keys or personal data in public places — the private report is visible only to maintainers. See [Reporting a vulnerability](#reporting-a-vulnerability) below.
 
-Moonlid keeps MeowDisplay v2.2.0's pairing, trust and transport model
-unchanged; the agent, voice and availability features sit on top of it and
-follow the same consent rules. The rest of this document is MeowDisplay's
-description of that model, so it uses MeowDisplay's name.
+Moonlid keeps MeowDisplay v2.2.0's pairing, trust and transport model; the
+agent, voice and availability features sit on top of it and follow the same
+consent rules. Moonlid 0.2 changes only local discovery, described in
+[Local network discovery](#local-network-discovery). The rest of this
+document is MeowDisplay's description of that model, so it uses
+MeowDisplay's name.
 
 How MeowDisplay actually secures a connection, and what it stores. This
 describes the current implementation (`Shared/TLSConfigurator.swift`,
@@ -56,6 +58,23 @@ bounded frame sizes checked before buffering, and time limits for the stream
 preface and the first Control stream; media is refused until the session is
 admitted, and Forget/Block closes QUIC connections that have not yet
 presented a session.
+
+## Local network discovery
+
+Moonlid 0.2 never announces a device name, computer name or install ID on
+the local network. Each app advertises a random "Moonlid XXXX" name; paired
+devices find each other through short tokens derived from both pinned keys,
+which change every 10 minutes and mean nothing to anyone else (see
+[PROTOCOL.md](../docs/reference/PROTOCOL.md#21a-private-discovery)). The Mac offers pairing on
+the network only while **Pair New Device** is open, for up to two minutes,
+one attempt at a time; the iPhone accepts pairing requests only over USB.
+During that window the device that starts pairing learns the Mac's name
+before the codes are compared. Moonlid 0.1 and MeowDisplay still announce
+their device name and ID, so update both devices.
+
+Discovery decides nothing about trust: a name, address, advertised token or
+shared network is never treated as identity. Sessions still require the
+pinned mutual TLS below.
 
 ## Identity pinning (not certificate-authority trust)
 

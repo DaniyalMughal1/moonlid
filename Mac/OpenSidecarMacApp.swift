@@ -5,6 +5,7 @@ import Sparkle
 import Security
 import CryptoKit
 import SystemConfiguration
+import SkydiveCore
 
 // `AppPresentation` lives in its own file (Mac/AppPresentation.swift) — a
 // pure, dependency-free policy type, same shape as `ReconnectPolicy`/
@@ -544,6 +545,33 @@ final class SenderController: ObservableObject {
             let names = self?.sessions.filter { $0.applicationAuthenticated }.map(\.name) ?? []
             return names.isEmpty ? "Not streaming" : "Connected: " + names.joined(separator: ", ")
         }
+        skydive.readinessObservation = { [weak self] in
+            guard let self else { return ([], false, nil, nil) }
+            let admitted = self.sessions.filter { $0.applicationAuthenticated }
+            let onHotspot = ReadinessRoute.isPersonalHotspotRouter(PrimaryNetwork.ipv4Router())
+            var routes: [ReadinessRoute] = []
+            for session in admitted {
+                switch session.route {
+                case .usb?:
+                    routes.append(.usb)
+                    // Unplugging fails over to Wi-Fi only if the phone's service is visible there.
+                    if self.wifiService(for: session) != nil { routes.append(onHotspot ? .hotspot : .wifi) }
+                case .lan?: routes.append(onHotspot ? .hotspot : .wifi)
+                case .awdl?: routes.append(.peerToPeer)
+                case .remote?: routes.append(.privateRemote)
+                case nil: break
+                }
+            }
+            let now = Date()
+            let extend = admitted.filter { $0.sender.streamHealth.captureMode == CaptureMode.extend.rawValue }
+            let ages = extend.compactMap { session -> TimeInterval? in
+                let health = session.sender.streamHealth
+                return [health.lastCaptureAt, health.lastPhoneReportAt].compactMap { $0 }.max().map { now.timeIntervalSince($0) }
+            }
+            let displays = Set(extend.compactMap { $0.sender.virtualDisplayID })
+            return (routes, !extend.isEmpty, ages.min(),
+                    displays.isEmpty ? nil : PhoneDisplayWindows.count(on: displays))
+        }
         skydive.onAvailabilityChange = { [weak self] active in self?.syncKeepMacAvailable(active) }
         // Agent commands that act on the Mac need this session's input control, as taps do.
         skydive.inputAllowed = { [weak self] id in
@@ -798,11 +826,12 @@ final class SenderController: ObservableObject {
                 ReceiverController.shared.stop()
                 Log.info("roleDebug: receiver stopped")
             case .withdrawSenderAdvertisement:
-                pairingListener?.cancel()
-                pairingListener = nil
+                presenceListener?.cancel()
+                presenceListener = nil
+                closeLocalPairing(reason: "displayRole")
                 Log.info("roleDebug: sender advertisement withdrawn — this Mac is a display")
             case .advertiseSender:
-                startPairingListener()
+                updatePresence()
             case .resumeSender:
                 scheduleAutoConnect()
             }
@@ -1289,7 +1318,36 @@ final class SenderController: ObservableObject {
     private var handledConnectRequestTokens: [String: String] = [:]
     private var receiverPairingBrowser: NWBrowser?
     private var receiverPairingResults: [NWBrowser.Result] = []
-    private var pairingListener: NWListener?
+    /// Every `_opensidecar._tcp` result, before `discovered` keeps only the
+    /// devices this Mac is paired with.
+    private var browsedReceivers: [NWBrowser.Result] = [] {
+        didSet { if networkDiscoveryWorks != !browsedReceivers.isEmpty { networkDiscoveryWorks = !browsedReceivers.isEmpty } }
+    }
+    /// Some Moonlid device is visible on the network: Local Network access
+    /// works. Says nothing about which device, paired or not.
+    @Published private(set) var networkDiscoveryWorks = false
+    /// Reads devices' private-discovery tokens against this Mac's pins.
+    private let deviceDirectory = PrivateDiscoveryDirectory(reading: .device, store: .shared)
+    private static let ownDiscoveryKey = OwnDiscoveryKey { TrustStore.shared.ownSPKI() }
+    /// This Mac's presence for the devices it's paired with
+    /// (`_moonlid-mac._tcp`): a random name and their tokens, nothing else.
+    /// Not advertised at all while no device is paired.
+    private var presenceListener: NWListener?
+    private let presenceName = PrivateDiscovery.randomLabel()
+    private var publishedPresenceTokens: String?
+    private var discoveryRefreshTimer: Timer?
+    /// "Pair New Device": the only time this Mac can be paired over the
+    /// local network. The pairing service exists only while it's open,
+    /// under a random label the owner reads off this Mac's screen.
+    @Published private(set) var localPairingWindow = RemotePairingWindow()
+    @Published private(set) var localPairingLabel: String?
+    private var localPairingListener: NWListener?
+    private var localPairingExpiryTask: Task<Void, Never>?
+    private var localPairingConnection: NWConnection?
+    private var localPairingValidity: PairingAttemptValidity?
+    private var localPairingToken: UUID?
+    private var localPairingCancelledByOwner = false
+    static let localPairingDuration: TimeInterval = 120
     /// "Pair over Remote": a fixed-port pairing listener that exists only
     /// while the user has explicitly opened the window (`RemotePairingWindow`).
     /// Reachability only; SAS confirmation and TrustStore pinning are unchanged.
@@ -1439,7 +1497,11 @@ final class SenderController: ObservableObject {
         persistKnownIdentifiers()
         startBrowsing()
         startReceiverPairingBrowsing()
-        startPairingListener()
+        updatePresence()
+        LocalNetworkAccess.onChange = { [weak self] _ in MainActor.assumeIsolated { self?.refreshSenderAdvertisement() } }
+        discoveryRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trustOrEpochChanged() }
+        }
         startRemoteConnectRequestListener()
         usbWatcher = UsbmuxDeviceWatcher { [weak self] devices in
             guard let self else { return }
@@ -1467,9 +1529,8 @@ final class SenderController: ObservableObject {
                 guard let self else { return }
                 // This Mac's own "Use This Mac as a Display" role is never
                 // a device to list or dial.
-                let ownReceiverIDs = Set([SameAppPeerFilter.receiverRoleInstallID()].compactMap { $0 })
-                self.discovered = SameAppPeerFilter.excludingSameApp(Array(results), ownIDs: ownReceiverIDs,
-                                                                     txtID: self.txtID(of:))
+                self.browsedReceivers = Array(results)
+                self.recomputeDiscovered()
                 self.handleReceiverConnectRequests(in: self.discovered)
                 self.failoverPendingSessions()
                 self.endSessionsWhoseServiceVanished()
@@ -1487,12 +1548,15 @@ final class SenderController: ObservableObject {
         parameters.includePeerToPeer = true
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: QUICTransport.bonjourServiceType, domain: nil),
                                 using: parameters)
+        let directory = deviceDirectory
         browser.browseResultsChangedHandler = { results, _ in
-            // Hint only: an advertised id + qv lets Auto ATTEMPT QUIC on a
-            // local route; the pinned handshake still decides who answered.
+            // Hint only: a paired device's token (or an older device's id)
+            // + qv lets Auto ATTEMPT QUIC on a local route; the pinned
+            // handshake still decides who answered.
             let entries: [QUICDiscoveryHintStore.Entry] = results.compactMap { result in
                 guard case .bonjour(let txt) = result.metadata,
-                      let hint = QUICDiscoveryHint(txt: txt.dictionary) else { return nil }
+                      let hint = QUICDiscoveryHint(txt: txt.dictionary,
+                                                   resolve: { directory.peerID(tokensValue: $0) }) else { return nil }
                 return QUICDiscoveryHintStore.Entry(hint: hint, endpoint: result.endpoint)
             }
             QUICDiscoveryHintStore.shared.replaceAll(entries)
@@ -1528,32 +1592,98 @@ final class SenderController: ObservableObject {
             onConsole: LoginSessionConsole.shared.isOnConsole)
     }
 
-    private func senderPairingService(localID: String) -> NWListener.Service {
-        var txt = NWTXTRecord()
-        txt["id"] = localID
-        txt["pv"] = String(WireProtocol.version)
-        // `pp`: unauthenticated pairing-protocol-version hint, additive
-        // and separate from `pv` (the media wire version above). It
-        // exists only for early "update required" UX before a connection
-        // is even attempted — never a security decision. The in-band
-        // v13 helloCommit/hello/helloReveal ceremony is the only thing
-        // that actually validates pairing compatibility.
-        txt["pp"] = String(WireProtocol.pairingVersion)
-        // `lnd`: macOS is blocking this Mac's outgoing connections to devices (Local Network
-        // privacy), so a device's Connect can't complete. Display-only, like the session hints.
-        if LocalNetworkAccess.state == .denied { txt["lnd"] = "1" }
-        // Same-Mac session hints (opt-in): grouping and labels only.
-        let advertisement = sessionAdvertisement()
-        for (key, value) in advertisement?.txtFields ?? [:] { txt[key] = value }
-        return NWListener.Service(name: advertisement?.displayName ?? (Host.current().localizedName ?? "Mac"),
-                                  type: "_opendisplay-mac-pair._tcp", txtRecord: txt)
+    /// Re-publishes this Mac's advertisements after the session opt-in, its
+    /// label, this login session's console state or Local Network access
+    /// changed.
+    func refreshSenderAdvertisement() {
+        updatePresence(force: true)
+        if let label = localPairingLabel { localPairingListener?.service = localPairingService(label: label) }
     }
 
-    /// Re-publishes the pairing advertisement after the session opt-in, its
-    /// label, or this login session's console state changed.
-    func refreshSenderAdvertisement() {
-        guard let pairingListener, let localID = TrustStore.shared.installID() else { return }
-        pairingListener.service = senderPairingService(localID: localID)
+    /// Pins or the ten-minute epoch may have changed: re-publish this Mac's
+    /// tokens and re-read which advertised devices are paired.
+    private func trustOrEpochChanged() {
+        updatePresence()
+        recomputeDiscovered()
+    }
+
+    /// Only devices this Mac is paired with: a stranger's device is never
+    /// listed, dialed or asked anything, and a device this Mac can't
+    /// recognise (every unpaired one) is simply not here.
+    private func recomputeDiscovered() {
+        let ownReceiverIDs = Set([SameAppPeerFilter.receiverRoleInstallID()].compactMap { $0 })
+        let visible = SameAppPeerFilter.excludingSameApp(browsedReceivers, ownIDs: ownReceiverIDs, txtID: txtID(of:))
+        let paired = visible.filter { txtID(of: $0).map { TrustStore.shared.hasPin(peerID: $0) } ?? false }
+        if paired != discovered { discovered = paired }
+        connectJustPairedIfVisible()
+        // Counts only: what this Mac can see, and how much of it is paired.
+        let counts = "browsed=\(visible.count) paired=\(paired.count)"
+        if counts != lastDiscoveryCounts {
+            lastDiscoveryCounts = counts
+            Log.info("discovery: devices \(counts)")
+        }
+    }
+    private var lastDiscoveryCounts = ""
+
+    /// A device paired over the network starts its session right away, as
+    /// before private discovery. Its token appears in its advertisement a
+    /// moment after pairing, so the connect waits for it, briefly.
+    private var justPaired: (peerID: String, until: Date)?
+    static let justPairedConnectWindow: TimeInterval = 30
+
+    private func connectJustPairedIfVisible() {
+        guard let pending = justPaired else { return }
+        guard Date() < pending.until, TrustStore.shared.hasPin(peerID: pending.peerID) else {
+            justPaired = nil; return
+        }
+        guard let result = discovered.first(where: { txtID(of: $0) == pending.peerID }) else { return }
+        justPaired = nil
+        Log.info("localPairing: connecting to the newly paired device")
+        connect(to: .wifi(result), userInitiated: true)
+    }
+
+    /// Presence: advertised while at least one device is paired and this Mac
+    /// may send; withdrawn otherwise. `force` re-publishes unchanged tokens
+    /// (another field changed).
+    func updatePresence(force: Bool = false) {
+        let tokens = PrivateDiscovery.tokensValue(ownSPKI: Self.ownDiscoveryKey.value,
+                                                  peerSPKIs: TrustStore.shared.allPinnedPeerSPKIs(),
+                                                  advertiser: .mac, at: Date())
+        guard roleState.senderMayConnect, !tokens.isEmpty else {
+            if presenceListener != nil { Log.info("presence: withdrawn") }
+            presenceListener?.cancel(); presenceListener = nil
+            publishedPresenceTokens = nil
+            return
+        }
+        if let presenceListener {
+            guard force || tokens != publishedPresenceTokens else { return }
+            presenceListener.service = presenceService(tokens: tokens)
+            publishedPresenceTokens = tokens
+            return
+        }
+        do {
+            let parameters = NWParameters.tcp
+            parameters.includePeerToPeer = true
+            let listener = try NWListener(using: parameters)
+            listener.service = presenceService(tokens: tokens)
+            // Advertising only: nothing is ever accepted here.
+            listener.newConnectionHandler = { $0.cancel() }
+            listener.stateUpdateHandler = { state in
+                if case .failed(let error) = state { Log.info("presence: listener failed \(error)") }
+            }
+            listener.start(queue: .main)
+            presenceListener = listener
+            publishedPresenceTokens = tokens
+            Log.info("presence: advertised")
+        } catch {
+            Log.info("presence: listener could not be created: \(error)")
+        }
+    }
+
+    private func presenceService(tokens: String) -> NWListener.Service {
+        MacDiscoveryAdvertisement.presence(name: presenceName, tokens: tokens, wireVersion: WireProtocol.version,
+                                           localNetworkDenied: LocalNetworkAccess.state == .denied,
+                                           switchedOut: !LoginSessionConsole.shared.isOnConsole)
     }
 
     private var loginSessionObservers: [NSObjectProtocol] = []
@@ -1615,67 +1745,144 @@ final class SenderController: ObservableObject {
         refreshSenderAdvertisement()
     }
 
-    private func startPairingListener() {
-        // Not while this Mac is a display (see `MacAppRoleState.Effect`),
-        // and never twice.
-        guard roleState.senderMayConnect, pairingListener == nil else { return }
-        guard let localID = TrustStore.shared.installID() else {
-            Log.info("pairing listener not started: local Keychain identity/install ID unavailable")
-            pairingMessage = "Pairing listener unavailable"
+    var localPairingPhase: RemotePairingPhase {
+        .derive(windowOpen: localPairingWindow.isOpen(now: Date()),
+                attemptInProgress: localPairingWindow.attemptInProgress,
+                awaitingConfirmation: pairingPrompt.pending != nil && localPairingWindow.attemptInProgress)
+    }
+
+    /// Opens Pair New Device for `localPairingDuration`: this Mac appears
+    /// under a random label to devices on this network that open Add Mac,
+    /// and admits one pairing attempt at a time. Both screens still show
+    /// the code and both owners confirm it before anything is saved.
+    func openLocalPairing() {
+        guard roleState.senderMayConnect else {
+            pairingMessage = "This Mac is being used as a display"
             return
         }
+        guard let localID = TrustStore.shared.installID() else {
+            pairingMessage = "Pairing unavailable — secure identity could not be loaded"
+            return
+        }
+        closeLocalPairing(reason: "reopen")
+        let label = PrivateDiscovery.randomLabel()
         do {
             let parameters = NWParameters.tcp
             parameters.includePeerToPeer = true
             let listener = try NWListener(using: parameters)
-            listener.service = senderPairingService(localID: localID)
-            pairingListener = listener
-            LocalNetworkAccess.onChange = { [weak self] _ in MainActor.assumeIsolated { self?.refreshSenderAdvertisement() } }
-            #if DEBUG
-            Log.info("pairing listener starting: type=_opendisplay-mac-pair._tcp id=\(localID) peerToPeer=true")
-            #endif
+            listener.service = localPairingService(label: label)
             listener.newConnectionHandler = { [weak self, weak listener] connection in
                 Task { @MainActor [weak self, weak listener] in
-                    guard let self, self.pairingListener === listener,
-                          TrustStore.shared.installID() == localID else {
+                    guard let self, let listener, self.localPairingListener === listener else {
                         connection.cancel(); return
                     }
-                    defer { connection.cancel() }
-                    do {
-                        let paired = try await PairingNetwork.runResponder(
-                            connection: connection, localID: localID,
-                            localName: self.senderDisplayName,
-                            prompt: self.pairingPrompt, allowIdentityChange: false)
-                        self.finishExplicitPairing(peerID: paired.peerID, success: true)
-                        self.pairingMessage = "Paired with \(paired.peerName)"
-                        if let result = self.discovered.first(where: { self.txtID(of: $0) == paired.peerID }) {
-                            self.connect(to: .wifi(result), userInitiated: true)
-                        }
-                    } catch {
-                        if self.pairingPrompt.pending == nil {
-                            self.finishAllExplicitPairing(success: false)
-                            self.pairingMessage = error.localizedDescription
-                        } else {
-                            Log.info("pairDebug: duplicate responder ended without disturbing pending confirmation")
-                        }
+                    await self.runLocalPairingAttempt(connection, localID: localID)
+                }
+            }
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                Task { @MainActor [weak self, weak listener] in
+                    guard let self, self.localPairingListener === listener else { return }
+                    if case .failed(let error) = state {
+                        Log.info("localPairing: listener failed: \(error)")
+                        self.closeLocalPairing(reason: "listenerFailed")
+                        self.pairingMessage = "Couldn't start Pair New Device"
                     }
                 }
             }
-            listener.stateUpdateHandler = { state in
-                #if DEBUG
-                switch state {
-                case .ready:
-                    Log.info("pairing listener ready: endpoint=\(String(describing: listener.port)) type=_opendisplay-mac-pair._tcp")
-                case .failed(let error): Log.info("pairing listener failed: \(error)")
-                case .waiting(let error): Log.info("pairing listener waiting: \(error)")
-                case .cancelled: Log.info("pairing listener cancelled")
-                default: break
-                }
-                #endif
-            }
+            localPairingListener = listener
+            localPairingLabel = label
+            LocalPairingWindowRegistry.opened(label)
+            localPairingWindow.open(now: Date(), duration: Self.localPairingDuration)
             listener.start(queue: .main)
+            localPairingExpiryTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(Self.localPairingDuration * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                self?.closeLocalPairing(reason: "expired")
+            }
+            pairingMessage = nil
+            Log.info("localPairing: window opened")
         } catch {
-            pairingMessage = "Pairing listener unavailable"
+            Log.info("localPairing: listener could not be created: \(error)")
+            pairingMessage = "Couldn't start Pair New Device"
+        }
+    }
+
+    private func localPairingService(label: String) -> NWListener.Service {
+        MacDiscoveryAdvertisement.pairingWindow(label: label, wireVersion: WireProtocol.version,
+                                                pairingVersion: WireProtocol.pairingVersion,
+                                                localNetworkDenied: LocalNetworkAccess.state == .denied)
+    }
+
+    /// Ends Pair New Device: the advertisement and listener go at once. A
+    /// Cancel also ends an attempt in progress and its code; on expiry an
+    /// attempt already admitted keeps its own bounded lifetime.
+    func closeLocalPairing(reason: String = "userClosed") {
+        let wasActive = localPairingListener != nil
+        localPairingExpiryTask?.cancel(); localPairingExpiryTask = nil
+        localPairingListener?.cancel(); localPairingListener = nil
+        if let label = localPairingLabel { LocalPairingWindowRegistry.closed(label) }
+        localPairingLabel = nil
+        if reason != "expired", reason != "success", localPairingWindow.attemptInProgress {
+            localPairingCancelledByOwner = reason == "userClosed"
+            localPairingValidity?.invalidate()
+            Self.endPairingAttempt(connection: localPairingConnection, token: localPairingToken, prompt: pairingPrompt)
+        }
+        localPairingWindow.close()
+        if wasActive { Log.info("localPairing: window closed reason=\(reason)") }
+    }
+
+    private func runLocalPairingAttempt(_ connection: NWConnection, localID: String) async {
+        let admission = localPairingWindow.admit(now: Date())
+        guard admission == .admitted else {
+            Log.info("localPairing: attempt declined admission=\(admission)")
+            connection.cancel(); return
+        }
+        Log.info("localPairing: handshake started")
+        localPairingCancelledByOwner = false
+        let validity = PairingAttemptValidity()
+        localPairingValidity = validity
+        localPairingConnection = connection
+        let token = UUID()
+        localPairingToken = token
+        let deadline = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(RemotePairingWindow.attemptDeadline * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            Log.info("localPairing: attempt deadline reached")
+            validity.invalidate()
+            connection.cancel()
+            self?.pairingPrompt.cancel(ownedBy: token)
+        }
+        var success = false
+        do {
+            let paired = try await PairingNetwork.runResponder(
+                connection: connection, localID: localID,
+                localName: self.senderDisplayName,
+                prompt: pairingPrompt, allowIdentityChange: false,
+                isCurrent: { validity.isValid }, attemptToken: token)
+            success = true
+            finishExplicitPairing(peerID: paired.peerID, success: true)
+            pairingMessage = "Paired with \(paired.peerName)"
+            Log.info("localPairing: completed")
+            trustOrEpochChanged()
+            justPaired = (paired.peerID, Date().addingTimeInterval(Self.justPairedConnectWindow))
+            connectJustPairedIfVisible()
+        } catch {
+            Log.info("localPairing: failed error=\(error)")
+            if pairingPrompt.pending == nil {
+                finishAllExplicitPairing(success: false)
+                pairingMessage = localPairingCancelledByOwner
+                    ? "Pairing cancelled" : RemotePairingFailure.message(for: error)
+            }
+        }
+        deadline.cancel()
+        connection.cancel()
+        if localPairingValidity === validity {
+            localPairingConnection = nil
+            localPairingToken = nil
+            localPairingValidity = nil
+            localPairingWindow.finishAttempt(success: success, now: Date())
+            if success { closeLocalPairing(reason: "success") }
+            objectWillChange.send()
         }
     }
 
@@ -1730,14 +1937,27 @@ final class SenderController: ObservableObject {
         }
     }
 
+    /// Ends an in-flight pairing attempt so the other device hears it at
+    /// once: the authenticated abort goes out before the connection closes
+    /// (closing first left the code on the other screen until it timed
+    /// out), then the panel here closes. The plain close a second later is
+    /// a backstop for a peer that never reads the abort.
+    private static func endPairingAttempt(connection: NWConnection?, token: UUID?, prompt: PairingPromptModel) {
+        if let token {
+            _ = prompt.cancelAttempt(token: token)
+            prompt.cancel(ownedBy: token)
+        }
+        guard let connection else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { connection.cancel() }
+    }
+
     func closeRemotePairing(reason: String = "userClosed") {
         let wasActive = remotePairingListener != nil
         remotePairingExpiryTask?.cancel(); remotePairingExpiryTask = nil
         remotePairingListener?.cancel(); remotePairingListener = nil
         remotePairingValidity?.invalidate(); remotePairingValidity = nil
         if remotePairingWindow.attemptInProgress {
-            remotePairingConnection?.cancel()
-            if let token = remotePairingToken { pairingPrompt.cancel(ownedBy: token) }
+            Self.endPairingAttempt(connection: remotePairingConnection, token: remotePairingToken, prompt: pairingPrompt)
         }
         remotePairingWindow.close()
         if wasActive {
@@ -1779,6 +1999,7 @@ final class SenderController: ObservableObject {
             finishExplicitPairing(peerID: paired.peerID, success: true)
             pairingMessage = "Paired with \(paired.peerName)"
             Log.info("remotePairing: completed")
+            trustOrEpochChanged()
         } catch {
             Log.info("remotePairing: failed error=\(error)")
             if pairingPrompt.pending == nil {
@@ -2109,9 +2330,13 @@ final class SenderController: ObservableObject {
         return nil
     }
 
+    /// The pinned peer an advertisement belongs to: from a device's private
+    /// tokens, or the `id` an older device still advertises. A hint for
+    /// matching only; pinned TLS decides who answered.
     private func txtID(of result: NWBrowser.Result) -> String? {
-        if case .bonjour(let txt) = result.metadata { return txt["id"] }
-        return nil
+        guard case .bonjour(let txt) = result.metadata else { return nil }
+        if let id = txt["id"], !id.isEmpty { return id }
+        return deviceDirectory.peerID(tokensValue: txt[PrivateDiscovery.tokensKey])
     }
 
     func txtIDForUI(_ result: NWBrowser.Result) -> String? { txtID(of: result) }
@@ -2227,6 +2452,11 @@ final class SenderController: ObservableObject {
     }
 
     func pair(_ result: NWBrowser.Result) {
+        // Starting a network pairing from this Mac is for Pair New Device only.
+        guard localPairingWindow.isOpen(now: Date()) else {
+            pairingMessage = "Click Pair New Device first"
+            return
+        }
         // `pp` is an unauthenticated early-UX hint only, never the security
         // decision — a missing/old/spoofed value never enables a fallback;
         // it only decides whether to show "update required" before dialing.
@@ -2268,6 +2498,7 @@ final class SenderController: ObservableObject {
                     prompt: pairingPrompt, expectedPeerID: expected, allowIdentityChange: false)
                 finishExplicitPairing(peerID: paired.peerID, success: true)
                 pairingMessage = "Paired with \(paired.peerName)"
+                trustOrEpochChanged()
                 objectWillChange.send()
                 connect(to: .wifi(result), userInitiated: true)
             } catch {
@@ -2339,6 +2570,7 @@ final class SenderController: ObservableObject {
                     // Accepting the code began an explicit pairing (onAccepted),
                     // which holds off media for this phone until it's finished.
                     self.finishExplicitPairing(peerID: paired.peerID, success: true)
+                    self.trustOrEpochChanged()
                     self.scheduleAutoConnect()   // the fresh pin makes buildTransport succeed now
                 } catch let known as PairingAlreadyPinned {
                     // Already paired (say over Wi-Fi) but not yet seen on this cable:
@@ -2406,6 +2638,8 @@ final class SenderController: ObservableObject {
             })
         // Per-device display mode goes with the rest of the device's state.
         DeviceDisplayModeStore.remove(peerID: peerID)
+        // So does its voice grant (live speech into Skydive).
+        skydive.removeMicConsent(deviceID: peerID)
         sessionApprovalPrompt.cancelAll(peerID: peerID)
         // Forget must take effect immediately for a still-open listener
         // socket, not just for the next connection this process happens to
@@ -2415,7 +2649,8 @@ final class SenderController: ObservableObject {
         // Suppress immediate reconnect before anything discovered can beat
         // the user to it, then end the live session (which also suppresses
         // its own route aliases).
-        autoConnectPolicy.suppress(["install:\(peerID)"])
+        autoConnectPolicy.forget(["install:\(peerID)"])
+        persistKnownIdentifiers()
         let matchingSessions = sessions.filter {
             $0.deviceID == peerID || $0.intendedPeerID == peerID
         }
@@ -2424,6 +2659,8 @@ final class SenderController: ObservableObject {
             end(session)   // also dismisses any pending input-control prompt — see `end`'s doc comment
         }
         Log.info("trustDebug: sessionsTerminated=\(matchingSessions.count)")
+        // Its token leaves this Mac's presence, and its advertisement this Mac's list, now.
+        trustOrEpochChanged()
         let trustAfter = TrustStore.shared.hasPin(peerID: peerID)
         Log.info("trustDebug: trustDeleteResult=\(!trustAfter)")
         Log.info("trustDebug: trustAfter=\(trustAfter)")
@@ -3443,6 +3680,7 @@ final class SenderController: ObservableObject {
                             localName: self.senderDisplayName,
                             prompt: self.pairingPrompt, expectedPeerID: peerID,
                             allowIdentityChange: USBPairingPolicy.allowIdentityChange)
+                        self.trustOrEpochChanged()
                         guard self.owns(session) else { return }
                         self.pairingMessage = "Paired with \(paired.peerName)"
                     } catch {

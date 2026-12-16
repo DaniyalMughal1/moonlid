@@ -221,7 +221,16 @@ public final class AgentCoordinator {
             if case .stopUnconfirmed = phase {
                 return .rejected("Stop unconfirmed. Check the screen and confirm the previous task stopped first.")
             }
-            if id == selected, phase == .ready { return .ok("\(selectedDescriptor.label) is already selected") }
+            if id == selected, phase == .ready {
+                // Selecting the running agent again restarts it, but only when it
+                // isn't ready (its settings changed on the Mac, or its helper went
+                // away): that is what "select it again" means. A ready one stays.
+                let already = Outcome.ok("\(selectedDescriptor.label) is already selected")
+                guard started, let adapter = registry.adapter(id) else { return already }
+                let current = await adapter.readiness()
+                readiness[id] = current
+                if current.isReady { return already }
+            }
 
             phase = .switching(to: id)
             changed()

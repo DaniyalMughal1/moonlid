@@ -104,6 +104,11 @@ final class ReceiverUISink: Sendable {
         target?.applyDiscoveredMacsUpdate(results)
     }
 
+    /// Same one-way shape, for the private-presence browser.
+    func publishPresentMacs(_ results: [NWBrowser.Result]) {
+        target?.applyPresentMacsUpdate(results)
+    }
+
     /// `ReceiverPortHealth`'s observer: which receiver ports fail to bind.
     func publishPortFailures(_ failures: [ReceiverPortFailure]) {
         target?.applyPortFailures(failures)

@@ -79,15 +79,24 @@ public enum FreefallReliability {
     /// Fewer runs than this doesn't establish anything.
     public static let minimumRuns = 32
 
-    /// Measurements on this project's Mac (SKYDIVE_RESULTS.md). None meets the bar yet.
+    /// Measurements on this project's Mac: the benchmark's held-out set
+    /// (`--set heldout --repeat 4`), the cases no prompt change was tuned on,
+    /// with the app's own planner turn (FreefallPlannerShim included).
+    /// The tuned set isn't recorded here: it was used to choose those changes,
+    /// so it overstates. None meets the bar yet.
     public static let records: [FreefallReliabilityRecord] = [
+        // Ollama 0.40.22. Spends its reply thinking and runs out before a
+        // command in most runs (tuned set: 5 of 32).
         FreefallReliabilityRecord(model: "qwen3-vl:4b",
                                   digest: "a1b29c246319cdcb1f3842f36d29f198f737c0cf516ba1bcba34b1b974e87980",
-                                  coordinateSpace: .norm1000, passed: 3, runs: 16, measured: "2026-12-15"),
-        // The instruct build on Ollama 0.40.22: 78%, below the bar.
+                                  coordinateSpace: .norm1000, passed: 3, runs: 32, measured: "2026-12-16"),
+        // Ollama 0.40.22: 88%, below the bar. All four misses are one case
+        // ("Find the word budget in this document" typed the word instead of
+        // pressing Command-F first).
+        // Tuned set: 32 of 32.
         FreefallReliabilityRecord(model: "qwen3-vl:4b-instruct",
                                   digest: "84f7ed8042fa7cdbd902f7dcb7d0370e032095047cc3244179f263b77b5bc318",
-                                  coordinateSpace: .norm1000, passed: 25, runs: 32, measured: "2026-12-15"),
+                                  coordinateSpace: .norm1000, passed: 28, runs: 32, measured: "2026-12-16"),
     ]
 
     public enum Verdict: Equatable, Sendable {

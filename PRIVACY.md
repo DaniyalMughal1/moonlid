@@ -13,6 +13,12 @@ receives anything from your devices.
 | Your voice | From the iPhone to your Mac, where it plays into a virtual microphone (Skydive) or is transcribed on the Mac (Freefall) | Only while you hold Talk or turn on hands-free. Never recorded or kept by Moonlid |
 | Agent status (for example "Stop sent", Freefall's proposed action, a local text reply) | Your iPhone | While connected |
 
+On your Wi-Fi, Moonlid announces itself without your name, your computer's name or a permanent
+ID: just "Moonlid" with four random letters, plus short codes that change every 10 minutes and
+that only your paired devices recognize. Your Mac offers pairing to nearby devices only while
+**Pair New Device** is open, for up to two minutes. During that time the device that starts
+pairing learns your Mac's name before you compare the codes.
+
 Moonlid doesn't send your screen, voice or text to any cloud service. Skydive is OpenAI's agent
 in the ChatGPT app: what you say to it is handled by ChatGPT under OpenAI's terms, as if you
 spoke into your Mac's microphone. Moonlid never reads ChatGPT's data or credentials. Freefall

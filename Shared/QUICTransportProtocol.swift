@@ -354,8 +354,10 @@ struct QUICDiscoveryHint: Equatable, Sendable {
     let peerID: String
     let quicVersion: Int
 
-    init?(txt: [String: String]) {
-        guard let id = txt["id"], !id.isEmpty,
+    /// `resolve` reads private-discovery tokens (`t`) into a pinned peer id;
+    /// an older device's `id` is taken as it is.
+    init?(txt: [String: String], resolve: (String?) -> String? = { _ in nil }) {
+        guard let id = txt["id"].flatMap({ $0.isEmpty ? nil : $0 }) ?? resolve(txt[PrivateDiscovery.tokensKey]),
               let qvText = txt["qv"], let qv = Int(qvText) else { return nil }
         self.peerID = id
         self.quicVersion = qv
@@ -363,7 +365,9 @@ struct QUICDiscoveryHint: Equatable, Sendable {
 
     var isCompatible: Bool { quicVersion == QUICTransport.applicationVersion }
 
-    static func txtFields(installID: String, protocolVersion: Int) -> [String: String] {
-        ["id": installID, "pv": String(protocolVersion), "qv": String(QUICTransport.applicationVersion)]
+    static func txtFields(discoveryTokens: String, protocolVersion: Int) -> [String: String] {
+        var fields = ["pv": String(protocolVersion), "qv": String(QUICTransport.applicationVersion)]
+        if !discoveryTokens.isEmpty { fields[PrivateDiscovery.tokensKey] = discoveryTokens }
+        return fields
     }
 }

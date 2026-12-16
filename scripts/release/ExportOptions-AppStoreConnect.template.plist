@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Export options for an App Store Connect / TestFlight build of the iPhone/iPad
+  app (xcodebuild -exportArchive -exportOptionsPlist). A template: replace
+  __TEAM_ID__ with the paid Apple Developer Program team that owns the app's
+  App ID (scripts/release/archive-ios.sh fills it from .env for its local
+  check). Keys: `xcodebuild -help`.
+
+  destination stays "export": the export writes an .ipa on this Mac and sends
+  nothing. Uploading is the owner's decision, done from Xcode's Organizer
+  (Distribute App > TestFlight Internal Only / App Store Connect) or by
+  changing this to "upload" deliberately. See docs/release/testflight.md.
+-->
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>destination</key>
+	<string>export</string>
+	<key>teamID</key>
+	<string>__TEAM_ID__</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<!-- Builds stay internal-only (no external TestFlight, no App Store) until the owner decides otherwise. -->
+	<key>testFlightInternalTestingOnly</key>
+	<true/>
+	<!-- The release scripts set CFBundleVersion (commit count); Xcode must not rewrite it. -->
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+	<key>uploadSymbols</key>
+	<true/>
+	<key>stripSwiftSymbols</key>
+	<true/>
+</dict>
+</plist>

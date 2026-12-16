@@ -85,6 +85,7 @@ final class SkydivePhoneHost: ObservableObject {
         }
         tray.micStart = { [weak self] mode in self?.mic.start(mode) }
         tray.micStop = { [weak self] in self?.mic.stop(.userMuted) }
+        tray.micRetry = { [weak self] in self?.mic.retry() }
         tray.micRelease = { [weak self] in self?.mic.stop(.released) }
         tray.micSelect = { [weak self] uid in
             guard let self, let choice = self.mic.inputs.first(where: { $0.uid == uid }) else { return }
@@ -271,5 +272,6 @@ final class SkydivePhoneHost: ObservableObject {
             inputs: Dictionary(mic.inputs.map { ($0.uid, $0.name) }, uniquingKeysWith: { first, _ in first }),
             selectedInputUID: mic.selectedInputUID, problem: mic.lastProblem, mac: macMic,
             supported: features.contains(.micStream))
+        tray.mic.silent = mic.silentInput
     }
 }

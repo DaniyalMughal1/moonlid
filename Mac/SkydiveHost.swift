@@ -109,6 +109,9 @@ final class SkydiveHost: ObservableObject {
     private var distributedObservers: [NSObjectProtocol] = []
     private var lidOpenRetries = 0
     private var statusScheduled = false
+    /// The readiness line the phones last got; status is otherwise sent only on change.
+    private var lastReadinessSummary: String?
+    private var readinessTicker: Timer?
     private var started = false
 
     // MARK: Read from SenderController (set before `start()`)
@@ -117,6 +120,12 @@ final class SkydiveHost: ObservableObject {
     var virtualDisplayLive: () -> Bool = { false }
     var ownVirtualDisplays: () -> Set<CGDirectDisplayID> = { [] }
     var streamingSummary: () -> String = { "Not streaming" }
+    /// What the readiness check needs from the controller: each admitted phone's route,
+    /// whether an Extend stream runs, how long since it last showed life, and how many
+    /// other apps' windows sit on the phone's display (nil if unknown).
+    var readinessObservation: () -> (routes: [ReadinessRoute], extendActive: Bool,
+                                     secondsSinceStreamActivity: TimeInterval?, windowsOnPhoneDisplay: Int?)
+        = { ([], false, nil, nil) }
     /// Keeps upstream's Keep Mac Available indicators in step.
     var onAvailabilityChange: ((Bool) -> Void)?
     /// Whether this session currently holds input control of this Mac.
@@ -185,6 +194,14 @@ final class SkydiveHost: ObservableObject {
         reconcileAgentPause()
         slowTicker = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.slowTick() }
+        }
+        // Readiness also changes with things no event reports (a window moved, the stream
+        // went quiet): look every 5 s while a phone is connected, send only a change.
+        readinessTicker = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.peers.isEmpty else { return }
+                if ClosedLidReadiness.summary(self.readiness()) != self.lastReadinessSummary { self.scheduleStatus() }
+            }
         }
     }
 
@@ -444,6 +461,7 @@ final class SkydiveHost: ObservableObject {
         lidMonitor.stop()
         powerMonitor.stop()
         slowTicker?.invalidate()
+        readinessTicker?.invalidate()
         micTicker?.invalidate()
     }
 
@@ -688,7 +706,23 @@ final class SkydiveHost: ObservableObject {
             panel: (backlight[.displayBrightness] ?? .normal).message,
             keyboard: (backlight[.keyboardBacklight] ?? .normal).message,
             display: virtualDisplayLive() ? "Virtual display live" : "No virtual display",
-            streaming: streamingSummary(), mic: micSummary, lastEnd: lastEnd?.message)
+            streaming: streamingSummary(), mic: micSummary, lastEnd: lastEnd?.message,
+            readiness: readinessSummaryForPhones())
+    }
+
+    /// "Ready to close the lid?" from what this Mac observes right now. Changes nothing.
+    func readiness() -> [ReadinessItem] {
+        let seen = readinessObservation()
+        return ClosedLidReadiness.evaluate(ClosedLidReadinessInput(
+            power: power, policy: preferences.power, phoneRoutes: seen.routes, extendActive: seen.extendActive,
+            secondsSinceStreamActivity: seen.secondsSinceStreamActivity, windowsOnPhoneDisplay: seen.windowsOnPhoneDisplay,
+            closedLid: closedLidSetting(), availabilityActive: availability.isActive))
+    }
+
+    private func readinessSummaryForPhones() -> String {
+        let summary = ClosedLidReadiness.summary(readiness())
+        lastReadinessSummary = summary
+        return summary
     }
 
     /// Coalesces bursts of changes into one status message per run-loop turn.
@@ -734,6 +768,15 @@ final class SkydiveHost: ObservableObject {
 
     func consent(for peer: SkydivePeer) -> Bool {
         peer.deviceID.flatMap { micConsent[$0] } ?? false
+    }
+
+    /// Forget: the device's voice grant goes with its pairing, so pairing it
+    /// again starts with live speech off.
+    func removeMicConsent(deviceID: String) {
+        guard micConsent.removeValue(forKey: deviceID) != nil else { return }
+        defaults.set(micConsent, forKey: Self.consentKey)
+        refreshGate()
+        broadcastMicStatus()
     }
 
     func setMicConsent(_ allowed: Bool, deviceID: String) {

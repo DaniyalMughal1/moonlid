@@ -251,10 +251,12 @@ final class QUICStreamProtocolTests: XCTestCase {
     }
 
     func testDiscoveryHintCarriesNoTrustAndNoConnectToken() {
-        let fields = QUICDiscoveryHint.txtFields(installID: "abc", protocolVersion: 22)
-        XCTAssertEqual(Set(fields.keys), ["id", "pv", "qv"])
+        let fields = QUICDiscoveryHint.txtFields(discoveryTokens: "0123456789ab", protocolVersion: 22)
+        XCTAssertEqual(Set(fields.keys), ["t", "pv", "qv"])
         XCTAssertNil(fields["cr"], "the one-shot connect token stays on _opensidecar._tcp only")
-        let hint = QUICDiscoveryHint(txt: fields)
+        // Only a paired Mac reads the token into a peer id.
+        XCTAssertNil(QUICDiscoveryHint(txt: fields))
+        let hint = QUICDiscoveryHint(txt: fields, resolve: { $0 == "0123456789ab" ? "abc" : nil })
         XCTAssertEqual(hint?.peerID, "abc")
         XCTAssertEqual(hint?.isCompatible, true)
         XCTAssertNil(QUICDiscoveryHint(txt: ["id": "abc"]))

@@ -30,7 +30,7 @@ struct PerfStats: Equatable {
     var mbps = 0.0
     var avgFrameMs = 0.0
     var maxFrameMs = 0.0
-    var stalls = 0               // frames that arrived >50ms late (this window)
+    var stalls = 0               // frames >50 ms later than the Mac's spacing explains (this window)
     var decodeFlushes = 0        // display layer failures since connect
     var samples: [Double] = []   // last ~120 inter-frame intervals, ms
     // True end-to-end latency (Mac capture → phone display handoff), using
@@ -645,20 +645,25 @@ final class PairingSuppressionState: @unchecked Sendable {
 
 /// Lock-protected sole authoritative store for the receiver's Bonjour
 /// advertisement domain: `serviceName` and the one-shot receiver-originated
-/// Connect token (`connectRequestToken`). Also builds the two advertised
-/// `NWListener.Service` values (media `_opensidecar._tcp` and pairing
-/// `_opendisplay-pair._tcp`) from that state plus the caller-supplied wire
-/// identity, so neither service's exact TXT-record shape has to be
-/// reconstructed anywhere else. Same `NSLock`-protected, `@unchecked
+/// Connect token (`connectRequestToken`). Also builds the advertised media
+/// `_opensidecar._tcp` service from that state plus the caller-supplied
+/// private-discovery tokens, so its exact TXT-record shape isn't
+/// reconstructed anywhere else. A device advertises no pairing service. Same `NSLock`-protected, `@unchecked
 /// Sendable` idiom as `ReceiverTransportState` above — no callback is ever
 /// invoked while the lock is held.
 final class ReceiverAdvertisementState: @unchecked Sendable {
     private let lock = NSLock()
+    /// The user's name for this device: sent only inside pairing and an
+    /// authenticated session, never on the network (`PrivateDiscovery`).
     private var serviceName: String
     private var connectRequestToken: String?
+    private var publishedTokens: String?
+    /// The Bonjour instance name: random for each launch, so it names no one.
+    let advertisedName: String
 
-    init(serviceName: String) {
+    init(serviceName: String, advertisedName: String = PrivateDiscovery.randomLabel()) {
         self.serviceName = serviceName
+        self.advertisedName = advertisedName
     }
 
     func currentServiceName() -> String {
@@ -713,32 +718,27 @@ final class ReceiverAdvertisementState: @unchecked Sendable {
         return connectRequestToken
     }
 
-    func mediaService(installID: String, protocolVersion: Int) -> NWListener.Service {
+    /// The media service: a random name, the protocol version, one private
+    /// token per paired Mac (`PrivateDiscovery`) and a pending Connect token.
+    /// No install id and no user-chosen name: a stranger's Moonlid on the
+    /// same network learns only that a Moonlid device is here.
+    func mediaService(discoveryTokens: String, protocolVersion: Int) -> NWListener.Service {
         lock.lock()
-        let name = serviceName
         let token = connectRequestToken
+        publishedTokens = discoveryTokens
         lock.unlock()
         var txt = NWTXTRecord()
-        txt["id"] = installID
         txt["pv"] = String(protocolVersion)   // issue #132
+        if !discoveryTokens.isEmpty { txt[PrivateDiscovery.tokensKey] = discoveryTokens }
         if let token { txt["cr"] = token }
-        return NWListener.Service(name: name, type: "_opensidecar._tcp",
+        return NWListener.Service(name: advertisedName, type: "_opensidecar._tcp",
                                   domain: nil, txtRecord: txt)
     }
 
-    func pairingService(installID: String, protocolVersion: Int, pairingProtocolVersion: Int) -> NWListener.Service {
-        lock.lock()
-        let name = serviceName
-        lock.unlock()
-        var txt = NWTXTRecord()
-        txt["id"] = installID
-        txt["pv"] = String(protocolVersion)
-        // Unauthenticated pairing-protocol-version hint, additive and
-        // separate from `pv` (the media wire version) — early UX only, see
-        // `WireProtocol.pairingVersion`'s doc comment.
-        txt["pp"] = String(pairingProtocolVersion)
-        return NWListener.Service(name: name, type: "_opendisplay-pair._tcp",
-                                  domain: nil, txtRecord: txt)
+    /// Whether `tokens` differs from what the media service last published.
+    func tokensChanged(_ tokens: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return publishedTokens != tokens
     }
 }
 
@@ -774,15 +774,22 @@ final class AudioPreferenceBox: @unchecked Sendable {
 /// routes are tried in, never trust. Same `NSLock` idiom as the boxes above.
 final class LocalMacVisibility: @unchecked Sendable {
     private let lock = NSLock()
-    private var ids: Set<String> = []
+    private var pairingIDs: Set<String> = []
+    private var presenceIDs: Set<String> = []
 
-    func update(_ newIDs: Set<String>) {
-        lock.lock(); ids = newIDs; lock.unlock()
+    /// Ids read from pairing advertisements (older Macs still put theirs there).
+    func update(pairing newIDs: Set<String>) {
+        lock.lock(); pairingIDs = newIDs; lock.unlock()
+    }
+
+    /// Paired Macs recognised from their private-presence tokens.
+    func update(presence newIDs: Set<String>) {
+        lock.lock(); presenceIDs = newIDs; lock.unlock()
     }
 
     func isVisible(peerID: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return LocalFirstKnockPolicy.isVisibleLocally(peerID: peerID, discoveredIDs: ids)
+        return LocalFirstKnockPolicy.isVisibleLocally(peerID: peerID, discoveredIDs: pairingIDs.union(presenceIDs))
     }
 }
 
@@ -1395,10 +1402,16 @@ final class StreamReceiver: ObservableObject {
     private var pairingObservation: AnyCancellable?
     private let pairingSuppressionState = PairingSuppressionState()
     @MainActor @Published private(set) var discoveredMacs: [NWBrowser.Result] = []
+    /// Private-presence advertisements (`_moonlid-mac._tcp`): only the ones
+    /// whose tokens match a pinned Mac mean anything to this device.
+    @MainActor @Published private(set) var presentMacs: [NWBrowser.Result] = []
     /// Receiver ports that are failing to bind (`ReceiverPortHealth`), so
     /// the UI can say a port is taken instead of only "Waiting for a Mac…".
     @MainActor @Published private(set) var portFailures: [ReceiverPortFailure] = []
     private var macPairingBrowser: NWBrowser?
+    private var macPresenceBrowser: NWBrowser?
+    /// Re-checks this device's tokens each minute (they change every ten).
+    private var discoveryRefreshTimer: DispatchSourceTimer?
     /// Bumped only after a pairing (any transport) truly finalized: both
     /// confirmations, commit exchange and the TrustStore pin. Drives the
     /// success haptic/toast so it is transport-independent.
@@ -1473,6 +1486,9 @@ final class StreamReceiver: ObservableObject {
     private var stallsThisWindow = 0
     private var decodeFlushes = 0
     private var lastFrameAt: Date?
+    /// `stalls`: lateness against the Mac's own spacing, so paced and still
+    /// screens don't count (`VideoStallCounter`).
+    private var stallCounter = VideoStallCounter()
     private var frameIntervals: [Double] = []   // ring buffer, ms
     private let maxSamples = 120
 
@@ -1695,37 +1711,45 @@ final class StreamReceiver: ObservableObject {
     }()
 
     private var advertisedService: NWListener.Service {
-        advertisementState.mediaService(installID: Self.installID, protocolVersion: advertisedProtocolVersion)
+        advertisementState.mediaService(discoveryTokens: Self.discoveryTokens(), protocolVersion: advertisedProtocolVersion)
     }
 
-    private var advertisedPairingService: NWListener.Service {
-        advertisementState.pairingService(
-            installID: Self.installID, protocolVersion: advertisedProtocolVersion,
-            pairingProtocolVersion: WireProtocol.pairingVersion)
+    /// This device's own identity key, read from the Keychain once.
+    private static let ownDiscoveryKey = OwnDiscoveryKey { TrustStore.receiverRole.ownSPKI() }
+
+    /// The `t` value to advertise now: one token per paired Mac.
+    static func discoveryTokens(at date: Date = Date()) -> String {
+        PrivateDiscovery.tokensValue(ownSPKI: ownDiscoveryKey.value, peerSPKIs: TrustStore.receiverRole.allPinnedPeerSPKIs(),
+                                     advertiser: .device, at: date)
     }
 
-    /// Update the advertised name and re-publish if already listening.
+    /// Reads paired Macs' presence tokens (`_moonlid-mac._tcp`).
+    static let macDiscoveryDirectory = PrivateDiscoveryDirectory(reading: .mac, store: .receiverRole)
+
+    /// Update this device's name. It is what a Mac sees while pairing and in
+    /// a session; nothing on the network carries it, so nothing re-publishes.
     func setServiceName(_ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolved = trimmed.isEmpty ? fallbackServiceName : trimmed
         let advertisementState = self.advertisementState
+        queue.async { advertisementState.setServiceName(resolved) }
+    }
+
+    /// Re-publishes the media and QUIC services when this device's tokens
+    /// changed: a new epoch, a new pairing or a Forget. `force` re-publishes
+    /// anyway.
+    func refreshDiscoveryAdvertisement(force: Bool = false) {
+        let advertisementState = self.advertisementState
         let tlsListenerState = self.tlsListenerState
-        let pairingListenerState = self.pairingListenerState
-        let installID = Self.installID
         let advertisedProtocolVersion = self.advertisedProtocolVersion
         queue.async {
-            guard advertisementState.setServiceName(resolved) else { return }
-            if let tlsListener = tlsListenerState.currentListener() {
-                tlsListener.service = advertisementState.mediaService(
-                    installID: installID, protocolVersion: advertisedProtocolVersion)
-                pairingListenerState.currentListener()?.service = advertisementState.pairingService(
-                    installID: installID, protocolVersion: advertisedProtocolVersion,
-                    pairingProtocolVersion: WireProtocol.pairingVersion)
-                tlsListenerState.quic.currentListener()?.service = QUICReceiverListener.quicService(
-                    advertisementState: advertisementState, installID: installID,
-                    protocolVersion: advertisedProtocolVersion)
-                Log.info("re-advertising as \"\(resolved)\"")
-            }
+            let tokens = Self.discoveryTokens()
+            guard force || advertisementState.tokensChanged(tokens) else { return }
+            tlsListenerState.currentListener()?.service = advertisementState.mediaService(
+                discoveryTokens: tokens, protocolVersion: advertisedProtocolVersion)
+            tlsListenerState.quic.currentListener()?.service = QUICReceiverListener.quicService(
+                advertisementState: advertisementState, discoveryTokens: tokens,
+                protocolVersion: advertisedProtocolVersion)
         }
     }
 
@@ -1895,8 +1919,20 @@ final class StreamReceiver: ObservableObject {
                 installID: Self.installID, advertisedProtocolVersion: advertisedProtocolVersion)
             selfBox.currentOnQueue()?.startPairingListener()
             selfBox.currentOnQueue()?.startMacPairingBrowser()
+            selfBox.currentOnQueue()?.startDiscoveryRefresh()
         }
         Task { await pipeline.armLivenessTimers() }
+    }
+
+    /// `queue` only.
+    private func startDiscoveryRefresh() {
+        guard discoveryRefreshTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 60, repeating: 60, leeway: .seconds(5))
+        let selfBox = self.selfBox
+        timer.setEventHandler { selfBox.currentOnQueue()?.refreshDiscoveryAdvertisement() }
+        timer.resume()
+        discoveryRefreshTimer = timer
     }
 
     /// Leave receiver duty for good: announce "closing" to a live sender (so
@@ -1917,6 +1953,8 @@ final class StreamReceiver: ObservableObject {
         queue.async {
             guard let receiver = selfBox.currentOnQueue() else { return }
             receiver.macPairingBrowser?.cancel(); receiver.macPairingBrowser = nil
+            receiver.macPresenceBrowser?.cancel(); receiver.macPresenceBrowser = nil
+            receiver.discoveryRefreshTimer?.cancel(); receiver.discoveryRefreshTimer = nil
         }
         closeSession(announcing: WireMessage.closing, status: "Stopped",
                      completion: completion)
@@ -1927,6 +1965,8 @@ final class StreamReceiver: ObservableObject {
         let uiSink = self.uiSink
         DispatchQueue.main.async { uiSink.publishLastForgottenPeerID(peerID) }
         revokeSessionAuthority(peerID: peerID, trustRemoved: true)
+        // The forgotten Mac's token leaves the advertisement now, not at the next refresh.
+        refreshDiscoveryAdvertisement()
     }
 
     /// What Forget removes from storage: the receiver role's pin for the
@@ -2000,7 +2040,11 @@ final class StreamReceiver: ObservableObject {
     }
 
     @MainActor
-    func notePairingSucceeded() { pairingSuccessCount += 1 }
+    func notePairingSucceeded() {
+        pairingSuccessCount += 1
+        // The new Mac recognizes this device from its next advertisement.
+        refreshDiscoveryAdvertisement()
+    }
 
     @MainActor
     func pairWithMac(_ result: NWBrowser.Result) {
@@ -2173,25 +2217,10 @@ final class StreamReceiver: ObservableObject {
     }
 
     func pairingMacName(_ result: NWBrowser.Result) -> String {
+        // The advertised label only: a Mac open for pairing shows a random
+        // "Moonlid 7K3P", never its computer's name.
         if case .service(let name, _, _, _) = result.endpoint { return name }
         return "Mac"
-    }
-
-    /// The Nearby list arranged by Mac: several login sessions of one Mac
-    /// that opted in are grouped under it (`NearbyMacDirectory`). Grouping
-    /// and labels come from unauthenticated TXT hints and never affect
-    /// trust; every row still pairs and connects as its own sender.
-    @MainActor var nearbyMacGroups: [NearbyMacGroup] {
-        NearbyMacDirectory.groups(from: discoveredMacs.compactMap { result in
-            guard case .service(let name, _, _, _) = result.endpoint else { return nil }
-            guard case .bonjour(let txt) = result.metadata else { return .init(serviceName: name, txt: [:]) }
-            return .init(serviceName: name, txt: txt.dictionary)
-        })
-    }
-
-    /// The discovery result a `NearbyMacSession` row stands for.
-    @MainActor func discoveredMac(_ session: NearbyMacSession) -> NWBrowser.Result? {
-        discoveredMacs.first { pairingMacName($0) == session.serviceName }
     }
 
     /// One result's row title ("Mac — Alex" for an opted-in session) and
@@ -2204,18 +2233,49 @@ final class StreamReceiver: ObservableObject {
     }
 
     func pairingMacIsPaired(_ result: NWBrowser.Result) -> Bool {
-        guard case .bonjour(let txt) = result.metadata, let id = txt["id"] else { return false }
-        return TrustStore.receiverRole.hasPin(peerID: id)
+        pairingMacPeerID(result).map { TrustStore.receiverRole.hasPin(peerID: $0) } ?? false
     }
 
-    /// The peer install ID a discovered Mac's Bonjour TXT record advertises —
-    /// the same key `WakeMetadataStore` and `TrustStore` use, so a caller can
-    /// look up that specific Mac's saved wake hint or trust pin. `nil` for a
-    /// result that hasn't published one (predates the handshake, or is mid-
-    /// resolve).
+    /// The pinned peer id a discovered Mac stands for (`macPeerID(of:)`): the
+    /// same key `WakeMetadataStore` and `TrustStore` use. nil for a Mac this
+    /// device can't recognise, which is every Mac it isn't paired with.
     func pairingMacPeerID(_ result: NWBrowser.Result) -> String? {
-        guard case .bonjour(let txt) = result.metadata else { return nil }
-        return txt["id"]
+        Self.macPeerID(of: result)
+    }
+
+    /// One paired Mac seen on this network.
+    struct NearbyPairedMac {
+        let peerID: String
+        let result: NWBrowser.Result
+        let availability: MacLoginSessionAvailability
+        /// The Mac says macOS blocks its connections to devices (`lnd`).
+        let localNetworkBlocked: Bool
+    }
+
+    /// Paired Macs on this network, from their presence (or, for an older
+    /// Mac, its always-on pairing advertisement). Unpaired Macs never appear.
+    @MainActor var nearbyPairedMacs: [NearbyPairedMac] {
+        var seen = Set<String>()
+        return (presentMacs + discoveredMacs).compactMap { result in
+            guard let peerID = pairingMacPeerID(result), TrustStore.receiverRole.hasPin(peerID: peerID),
+                  seen.insert(peerID).inserted else { return nil }
+            let txt: [String: String]
+            if case .bonjour(let record) = result.metadata { txt = record.dictionary } else { txt = [:] }
+            return NearbyPairedMac(
+                peerID: peerID, result: result,
+                availability: txt[SessionDiscoveryTXT.sessionState].flatMap(MacLoginSessionAvailability.init(rawValue:)) ?? .available,
+                localNetworkBlocked: txt["lnd"] == "1")
+        }
+    }
+
+    /// Macs whose owner has Pair New Device open right now: the only ones
+    /// Add Mac lists. Never picked automatically, not even when there's one.
+    @MainActor var macsOpenForPairing: [NWBrowser.Result] {
+        discoveredMacs.filter { result in
+            guard case .bonjour(let txt) = result.metadata else { return false }
+            return txt[PrivateDiscovery.pairingWindowKey] == "1"
+                && !LocalPairingWindowRegistry.isOwn(serviceName: pairingMacName(result))
+        }
     }
 
     /// Recreate the listener if it isn't healthy — called when the app
@@ -2571,7 +2631,7 @@ final class StreamReceiver: ObservableObject {
                 on: NWEndpoint.Port(rawValue: WireCrypto.tlsPort)!)
             guard tlsListenerState.install(listener) else { return }
             listener.service = advertisementState.mediaService(
-                installID: installID, protocolVersion: advertisedProtocolVersion)
+                discoveryTokens: Self.discoveryTokens(), protocolVersion: advertisedProtocolVersion)
             listener.newConnectionHandler = { [weak listener] connection in
                 guard let listener, tlsListenerState.isCurrent(listener) else { connection.cancel(); return }
                 guard !pairingSuppressionState.isSuppressed() else {
@@ -2683,12 +2743,20 @@ final class StreamReceiver: ObservableObject {
             let listener = try NWListener(using: params,
                 on: NWEndpoint.Port(rawValue: WireCrypto.pairingPort)!)
             guard pairingListenerState.install(listener) else { return }
-            listener.service = advertisedPairingService
+            // Not advertised: a Mac reaches this port over the cable
+            // (usbmux), and this device starts every network pairing itself.
             #if DEBUG
-            Log.info("pairing listener starting: type=_opendisplay-pair._tcp port=\(WireCrypto.pairingPort) id=\(Self.installID) peerToPeer=true")
+            Log.info("pairing listener starting: port=\(WireCrypto.pairingPort) cable only")
             #endif
             listener.newConnectionHandler = { [weak listener] connection in
                 guard let listener, pairingListenerState.isCurrent(listener) else { connection.cancel(); return }
+                // A pairing request from the network is closed without a
+                // word: no code, no prompt, nothing saved.
+                guard DevicePairingAdmission.admits(connection.endpoint) else {
+                    Log.info("pairDebug: network pairing request declined")
+                    connection.cancel()
+                    return
+                }
                 let localName = advertisementState.currentServiceName()
                 Task {
                     defer { connection.cancel() }
@@ -2737,7 +2805,7 @@ final class StreamReceiver: ObservableObject {
                 case .ready:
                     tlsListenerState.ports.clear(port: WireCrypto.pairingPort)
                     #if DEBUG
-                    Log.info("pairing listener ready: port=\(WireCrypto.pairingPort) type=_opendisplay-pair._tcp")
+                    Log.info("pairing listener ready: port=\(WireCrypto.pairingPort) (USB only, not advertised)")
                     #endif
                 #if DEBUG
                 case .waiting(let error): Log.info("pairing listener waiting: \(error)")
@@ -2754,27 +2822,21 @@ final class StreamReceiver: ObservableObject {
 
     private func startMacPairingBrowser() {
         guard macPairingBrowser == nil else { return }
-        let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
-        let browser = NWBrowser(for: .bonjourWithTXTRecord(
-            type: "_opendisplay-mac-pair._tcp", domain: nil), using: parameters)
         let uiSink = uiSink
         let localMacVisibility = localMacVisibility
+        let parameters = NWParameters.tcp
+        parameters.includePeerToPeer = true
+        // Macs open for pairing (Pair New Device), and older Macs that
+        // still advertise their pairing service all the time.
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(
+            type: "_opendisplay-mac-pair._tcp", domain: nil), using: parameters)
         browser.browseResultsChangedHandler = { results, _ in
             let discovered = Array(results)
-            localMacVisibility.update(Set(discovered.compactMap { result -> String? in
-                if case .bonjour(let txt) = result.metadata { return txt["id"] }
-                return nil
-            }))
+            localMacVisibility.update(pairing: Set(discovered.compactMap(Self.macPeerID(of:))))
             DispatchQueue.main.async {
                 uiSink.publishDiscoveredMacs(discovered)
                 #if DEBUG
                 Log.info("Mac pairing browser changed: results=\(results.count)")
-                for result in results {
-                    let id: String?
-                    if case .bonjour(let txt) = result.metadata { id = txt["id"] } else { id = nil }
-                    Log.info("Mac pairing browser result: endpoint=\(result.endpoint) id=\(id ?? "missing")")
-                }
                 #endif
             }
         }
@@ -2785,6 +2847,32 @@ final class StreamReceiver: ObservableObject {
         }
         browser.start(queue: queue)
         macPairingBrowser = browser
+
+        // Paired Macs' presence: only this device can tell which is which.
+        let presenceParameters = NWParameters.tcp
+        presenceParameters.includePeerToPeer = true
+        let presence = NWBrowser(for: .bonjourWithTXTRecord(
+            type: PrivateDiscovery.macPresenceServiceType, domain: nil), using: presenceParameters)
+        presence.browseResultsChangedHandler = { results, _ in
+            let present = Array(results)
+            localMacVisibility.update(presence: Set(present.compactMap(Self.macPeerID(of:))))
+            DispatchQueue.main.async {
+                uiSink.publishPresentMacs(present)
+                #if DEBUG
+                Log.info("Mac presence browser changed: results=\(results.count)")
+                #endif
+            }
+        }
+        presence.start(queue: queue)
+        macPresenceBrowser = presence
+    }
+
+    /// A discovered Mac's pinned peer id: from its private-presence tokens,
+    /// or the `id` an older Mac still advertises (hint only, never trust).
+    static func macPeerID(of result: NWBrowser.Result) -> String? {
+        guard case .bonjour(let txt) = result.metadata else { return nil }
+        if let id = txt["id"], !id.isEmpty { return id }
+        return macDiscoveryDirectory.peerID(tokensValue: txt[PrivateDiscovery.tokensKey])
     }
 
     // C1: connection adoption (including the pending-connection race and
@@ -3344,6 +3432,7 @@ final class StreamReceiver: ObservableObject {
         // header). Everything below is display/decoder/audio state this
         // method still owns directly.
         lastFrameAt = nil
+        stallCounter.reset()
         frameIntervals.removeAll()
         videoTelemetry.reset()
         // A new session replaces the old one wholesale here (`adopt`) — a
@@ -4996,7 +5085,9 @@ final class StreamReceiver: ObservableObject {
             let ms = now.timeIntervalSince(last) * 1000
             frameIntervals.append(ms)
             if frameIntervals.count > maxSamples { frameIntervals.removeFirst() }
-            if ms > 50 { stallsThisWindow += 1 }
+        }
+        if stallCounter.noteFrame(arrivalMs: now.timeIntervalSince1970 * 1000, senderMs: captureMs) {
+            stallsThisWindow += 1
         }
         lastFrameAt = now
 
@@ -6572,7 +6663,24 @@ final class StreamReceiver: ObservableObject {
             if case .bonjour(let txt) = result.metadata { return txt["id"] }
             return nil
         }
+        logMacDiscovery()
     }
+
+    @MainActor func applyPresentMacsUpdate(_ results: [NWBrowser.Result]) {
+        presentMacs = results
+        logMacDiscovery()
+    }
+
+    /// Counts only: what this device can see, what it would list for
+    /// pairing (Add Mac) and which paired Macs are nearby (Home).
+    @MainActor private func logMacDiscovery() {
+        let counts = "pairingAds=\(discoveredMacs.count) openForPairing=\(macsOpenForPairing.count) "
+            + "presence=\(presentMacs.count) pairedNearby=\(nearbyPairedMacs.count)"
+        guard counts != lastMacDiscoveryCounts else { return }
+        lastMacDiscoveryCounts = counts
+        Log.info("discovery: macs \(counts)")
+    }
+    @MainActor private var lastMacDiscoveryCounts = ""
 
     /// In the unified Mac app, this Mac's own sender role — never a Mac to
     /// pair with. Empty in a receiver-only app. Read on every update, not
@@ -6588,6 +6696,8 @@ final class StreamReceiver: ObservableObject {
     /// `pairWithRemoteHost`) keep calling directly, untouched by this.
     @MainActor func applyPairingSucceededUpdate() {
         pairingSuccessCount += 1
+        // USB pairing: the Mac recognizes this device on the network too.
+        refreshDiscoveryAdvertisement()
     }
 
     /// The `UIEffects.applyConnectedUIMirror` half of the former

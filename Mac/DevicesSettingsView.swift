@@ -142,6 +142,9 @@ struct DevicesSettingsView: View {
                     "\(e.name)" + (e.paired.map { " · paired " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "")
                 }.joined(separator: "\n") + "\n\nThe newest pairing of each device stays. A removed one has to pair again to connect.")
             }
+            Section("Pair New Device") {
+                PairNewDeviceRows(controller: controller)
+            }
             Section("Pair over Remote") {
                 switch controller.remotePairingPhase {
                 case .off:
@@ -158,14 +161,15 @@ struct DevicesSettingsView: View {
                 }
             }
 
-            Section("Nearby") {
-                // Only genuinely unpaired devices — a Known Device that
-                // happens to also be discoverable is reachable through
-                // its Known Devices row instead, so it isn't duplicated
-                // here.
-                let nearby = controller.deviceEntries.filter { controller.pairedPeerID(for: $0) == nil }
+            Section("Plugged In") {
+                // Unpaired devices on this Mac's cable only. Devices on the
+                // network that this Mac isn't paired with are never listed:
+                // they pair from their side while Pair New Device is open.
+                let nearby = controller.deviceEntries.filter {
+                    controller.pairedPeerID(for: $0) == nil && $0.usbTarget != nil
+                }
                 if nearby.isEmpty {
-                    Text("No devices found — plug one in via USB, or open the Moonlid app on a device on this Wi-Fi network.")
+                    Text("Plug in an iPhone or iPad to pair it with the cable.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -134,8 +134,10 @@ public final class FreefallSupervisor {
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: plan.home.path)
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: plan.home.appendingPathComponent(".freefall").path)
         try? fm.removeItem(at: plan.controlSocket) // a stale socket from an earlier run
-        try Data(FreefallBridgeShim.source.utf8).write(to: plan.shimPath, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: plan.shimPath.path)
+        for (text, path) in [(FreefallBridgeShim.source, plan.shimPath), (FreefallPlannerShim.source, plan.serveShimPath)] {
+            try Data(text.utf8).write(to: path, options: .atomic)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+        }
 
         phase = .starting("Starting Freefall")
         let brain = QuietChild(plan.serve, keepStdinOpen: true)
@@ -187,6 +189,7 @@ public final class FreefallSupervisor {
         brain = nil
         try? FileManager.default.removeItem(at: plan.controlSocket)
         try? FileManager.default.removeItem(at: plan.shimPath)
+        try? FileManager.default.removeItem(at: plan.serveShimPath)
         phase = .stopped
     }
 

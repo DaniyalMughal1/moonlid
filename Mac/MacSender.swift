@@ -1206,6 +1206,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private var autoPacing = AutoFramePacing(now: ProcessInfo.processInfo.systemUptime)
     /// `queue` only: the rate the encoder was last set up for; pacing stays under it.
     private var pacingCeilingFPS = StreamingFPSPolicy.defaultCapFPS
+    /// `queue` only. Auto pacing's view of each captured frame: what changed
+    /// against `changeReference`, the picture last submitted to the encoder
+    /// (what the receiver shows, or is about to). nil: unknown.
+    private var changeClassifier = ScreenChangeClassifier()
+    private var changeReference: CVPixelBuffer?
     private var capWindowStart = Date()
 
     private var framesSent = 0
@@ -1235,6 +1240,23 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         var capturedAt = Date.distantPast
     }
     private let lastFrameState = OSAllocatedUnfairLock(uncheckedState: LastFrame())
+
+    /// What the closed-lid readiness check reads from any thread: the live capture's mode, the
+    /// last captured frame and the last stats report from the phone. A quiet screen captures
+    /// nothing (ScreenCaptureKit emits frames only on change), so the phone's ~1 s reports are
+    /// what show the stream is still alive.
+    struct StreamHealth: Equatable, Sendable {
+        var captureMode: String?
+        var lastCaptureAt: Date?
+        var lastPhoneReportAt: Date?
+    }
+    private let streamHealthState = OSAllocatedUnfairLock(initialState: StreamHealth())
+    nonisolated var streamHealth: StreamHealth {
+        var health = streamHealthState.withLock { $0 }
+        let captured = lastFrameState.withLockUnchecked { $0.capturedAt }
+        health.lastCaptureAt = captured == .distantPast ? nil : captured
+        return health
+    }
     private var lastPixelBuffer: CVPixelBuffer? {
         get { lastFrameState.withLockUnchecked { $0.pixelBuffer } }
         set { lastFrameState.withLockUnchecked { $0.pixelBuffer = newValue } }
@@ -3711,6 +3733,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // starting only recorded `desiredAudioEnabled`; apply it now.
         audioEnabled = plan.capture.capturesAudio
         liveCapture = LiveCaptureConfiguration(stream: stream, settings: plan.capture)
+        restartAutoPacing()
         lastCursorPNGHash = 0      // rotation rebuilds: re-send the sprite
         lastCursorSent = Self.cursorEchoUnsent
         lastCursorPane = nil
@@ -3739,6 +3762,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // An adaptive raster change that arrived while this capture was being
         // set up (or a restart skipped because no stream was live) runs now.
         recheckAdaptiveRasterAfterCaptureStart()
+        let startedMode = mode.rawValue
+        streamHealthState.withLock { $0.captureMode = startedMode }
         Log.info("capture started: \(plan.capture.pixelsWide)x\(plan.capture.pixelsHigh) display \(displayID) "
             + "generation \(plan.captureGeneration) mode \(mode.rawValue) localCursor=\(localCursor) "
             + "video=\(videoEnabled) audio=\(audioEnabled)")
@@ -5680,6 +5705,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         self.adaptiveTick(capturedFrames: adaptiveCapturedFrames, drops: pingWindowDrops)
         // Auto pacing steps down here too: a settled screen sends no frames to do it.
         self.applyPacing(self.autoPacing.tick(now: ProcessInfo.processInfo.systemUptime))
+        // Also catches a switch to or from Auto (profile, Max FPS, the adaptive beta).
+        self.applyCapturePacing()
         self.logVideoWorkIfDue()
         let adaptiveSuffix = AdaptiveStreamingWire.pingSuffix(announcing: self.adaptive.announcesAdaptive)
         return "{\"type\":\"ping\",\"drops\":\(self.dropsTotal),\"encDrops\":\(pingWindowDrops.enc),\"netDrops\":\(pingWindowDrops.net),\"pending\":\(self.pipelineState.pendingSendsNow),\"inp50\":\(inp50),\"inp95\":\(inp95),\"capFps\":\(capFps)\(audioSuffix)\(diagnosticsSuffix)\(adaptiveSuffix)}"
@@ -5700,7 +5727,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let reason = effectiveFPS(width: capturePixelsWide, height: capturePixelsHigh).reason
         let pace = autoPacingApplies ? "\(autoPacing.activity.rawValue)@\(pacedFPS)fps" : "fixed"
         Log.info(videoWork.logLine(seconds: elapsed, targetFPS: captureTargetFPS, reason: reason.rawValue, pace: pace,
-                                   heat: "\(heat)", videoOn: videoEnabled, encoderKbps: encoderBitrate / 1000))
+                                   heat: "\(heat)", videoOn: videoEnabled, encoderKbps: encoderBitrate / 1000,
+                                   captureFPS: liveCapture?.settings.requestedFrameRate,
+                                   autoChanges: autoPacingApplies))
     }
 
     /// `queue` only. Refreshes the diagnostics context and returns the
@@ -5971,11 +6000,40 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         autoPacingApplies ? autoPacing.fps(ceiling: pacingCeilingFPS) : pacingCeilingFPS
     }
 
-    /// `queue` only: a pacing step changes frame admission only, never the
-    /// encoder or the capture stream.
+    /// `queue` only: a pacing step changes frame admission (which resyncs,
+    /// so a step up admits the next frame at once) and, entering or leaving
+    /// idle, the capture's frame interval. Never the encoder.
     private func applyPacing(_ change: AutoFramePacing.Activity?) {
         guard change != nil, autoPacingApplies else { return }
         frameAdmission.reconfigure(fps: pacedFPS)
+        applyCapturePacing()
+    }
+
+    /// `queue` only. Idle Auto asks ScreenCaptureKit for fewer frames
+    /// (`AutoFramePacing.captureFPS`); anything else restores the encoder's
+    /// rate. A live update with every other setting kept, sent only when the
+    /// rate changes.
+    private func applyCapturePacing() {
+        let paced = autoPacingApplies ? autoPacing.captureFPS : nil
+        guard let live = liveCapture, !live.settings.audioCarrierOnly, live.settings.pacedFPS != paced,
+              let stream = captureOwnership.liveStream, live.stream === stream else { return }
+        let update = updateLiveCapture(stream) { $0.pacedFPS = paced }
+        Task {
+            do {
+                try await update?.value
+            } catch {
+                Log.info("capture pacing update failed: \(error)")
+            }
+        }
+    }
+
+    /// `queue` only. A new capture or a new receiver: Auto starts again from
+    /// interactive, and nothing is known about what the receiver shows.
+    private func restartAutoPacing() {
+        changeReference = nil
+        changeClassifier.reset()
+        applyPacing(autoPacing.restart(now: ProcessInfo.processInfo.systemUptime))
+        applyCapturePacing()
     }
 
     /// `queue` only. After a quiet spell both cursor polls slow down
@@ -6331,6 +6389,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 sendJSONFrame("{\"type\":\"pong\",\"t\":\(t),\"mt\":\(mt)}")
             }
         case "stats":
+            streamHealthState.withLock { $0.lastPhoneReportAt = Date() }
             // Adaptive Automatic (#123): the optional windowed telemetry keys.
             // Parsed only while the controller runs (off: nothing to do).
             adaptive.receiverStats(json: obj)
@@ -7570,6 +7629,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         // sec regardless of how fast ScreenCaptureKit delivers frames.
         pacingCeilingFPS = fps
         frameAdmission.reconfigure(fps: pacedFPS)
+        applyCapturePacing()
         Log.info("receiver codecs: \(lastHello?.codecs?.joined(separator: ", ") ?? "h264") "
             + "codec preference: \(codecPreference.rawValue) effective codec: \(codec.wireValue) reason: \(reason)")
         heatLimitedVideo = heat.limitsVideo
@@ -7669,19 +7729,34 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard transportController.isReady, videoEnabled, sessionAuthorization.isAdmitted else { return }
             // Same pixels as the frame before (no dirty rectangle, pointer not
             // drawn in): the receiver already shows them. Kept above for replay.
-            let dirty = Self.dirtyRects(sampleBuffer)
-            if StaticFrameFilter.isRedundant(dirtyRectCount: dirty?.count,
+            if StaticFrameFilter.isRedundant(dirtyRectCount: Self.dirtyRectCount(sampleBuffer),
                                              cursorInPicture: liveCapture?.settings.showsCursor ?? true,
                                              keyframePending: needsKeyframe) {
                 videoWork.staticSkipped += 1
                 return
             }
-            let frameArea = Double(CVPixelBufferGetWidth(pixelBuffer) * CVPixelBufferGetHeight(pixelBuffer))
             let now = ProcessInfo.processInfo.systemUptime
-            if dirty.map({ AutoFramePacing.isMeaningful(dirtyArea: $0.area, frameArea: frameArea) }) ?? true {
-                applyPacing(autoPacing.noteChange(now: now))
+            if autoPacingApplies {
+                // Auto reads the pixels, not the dirty rectangles: an app drawn
+                // with Metal reports its whole window when a spinner in it turns.
+                switch classifyCapturedFrame(pixelBuffer, now: now) {
+                case .duplicate where !needsKeyframe:
+                    // Exactly the picture last encoded (redrawn unchanged, or a
+                    // caret that blinked off and on in between): the receiver
+                    // shows it already, so nothing held is owed either.
+                    videoWork.staticSkipped += 1
+                    videoWork.duplicates += 1
+                    cancelHeldFrame()
+                    applyPacing(autoPacing.tick(now: now))
+                    return
+                case .meaningful:
+                    applyPacing(autoPacing.noteChange(now: now))
+                case .duplicate, .repeating:
+                    applyPacing(autoPacing.tick(now: now))
+                }
             } else {
-                applyPacing(autoPacing.tick(now: now))
+                // Not steering admission now; keeps Auto's state current for a switch back.
+                _ = autoPacing.noteChange(now: now)
             }
             offerLatestFrame(pixelBuffer, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
                              generation: generation, source: .display)
@@ -7734,18 +7809,45 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    /// A ScreenCaptureKit frame's dirty rectangles: how many, and their
-    /// total area. nil when the frame carries no list.
-    private static func dirtyRects(_ sampleBuffer: CMSampleBuffer) -> (count: Int, area: Double)? {
+    /// How many dirty rectangles a ScreenCaptureKit frame lists; nil when it
+    /// carries no list.
+    private static func dirtyRectCount(_ sampleBuffer: CMSampleBuffer) -> Int? {
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]],
               let rects = attachments.first?[.dirtyRects] as? [Any] else { return nil }
-        let area = rects.reduce(0.0) { total, rect in
-            guard let dictionary = rect as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary) else { return total }
-            return total + Double(rect.width * rect.height)
+        return rects.count
+    }
+
+    /// What a captured frame changed, for Auto pacing.
+    private enum CapturedFrameChange { case meaningful, repeating, duplicate }
+
+    /// `queue` only, Auto pacing. Compares a captured frame with
+    /// `changeReference` on a sample of rows (every row only to confirm an
+    /// exact repeat), then lets `changeClassifier` tell a new change from one
+    /// that keeps repeating in the same small place. Synthetic 3024×1964
+    /// frames, release build: about 30 µs a frame, about 0.2 ms to confirm a
+    /// repeat.
+    private func classifyCapturedFrame(_ pixelBuffer: CVPixelBuffer, now: TimeInterval) -> CapturedFrameChange {
+        guard let reference = changeReference else {
+            videoWork.meaningful += 1
+            return .meaningful
         }
-        return (rects.count, area)
+        let started = DispatchTime.now().uptimeNanoseconds
+        let comparison = FrameChangeProbe.compare(pixelBuffer, with: reference)
+        videoWork.probeSeconds += Double(DispatchTime.now().uptimeNanoseconds &- started) / 1_000_000_000
+        let change: CapturedFrameChange
+        switch comparison {
+        case .identical:
+            return .duplicate   // counted where it is skipped
+        case .unknown:
+            change = .meaningful
+        case .changed(let regions):
+            let frameArea = Double(CVPixelBufferGetWidth(pixelBuffer) * CVPixelBufferGetHeight(pixelBuffer))
+            change = changeClassifier.classify(regions, frameArea: frameArea, now: now) == .meaningful
+                ? .meaningful : .repeating
+        }
+        if change == .meaningful { videoWork.meaningful += 1 } else { videoWork.repeating += 1 }
+        return change
     }
 
     /// Where a held frame came from, so its retry passes the same gates the original did.
@@ -7772,6 +7874,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func offerLatestFrame(_ pixelBuffer: CVPixelBuffer, pts: CMTime, generation: UInt64, source: FrameSource,
                                   origin: DiagnosticsSubmitOrigin = .live) {
         let now = ProcessInfo.processInfo.systemUptime
+        // A keyframe is owed (a reconnect, the receiver's request, a new
+        // encoder): it goes out with this frame, whatever the pace.
+        if needsKeyframe { frameAdmission.resync() }
         let held = HeldFrame(pts: pts, generation: generation, source: source)
         if case .hold(let retryAt) = frameAdmission.offer(now: now) {
             noteAdmissionDiagnostics(.heldByRateLimit)
@@ -8026,6 +8131,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     pipelineState.wakeCaptureAwaitingEncodedFrameGeneration = nil
                     Log.info("wakeCapture: encoderRejectedFirstFrame error=\(status)")
                 }
+                // This picture never reaches the receiver: Auto must not skip
+                // the next frame as a repeat of it.
+                queue.async { selfBox.currentOnQueue()?.changeReference = nil }
                 if shouldAttemptRecovery {
                     queue.async { selfBox.currentOnQueue()?.recoverFromEncoderFailureStreak(generation: generation) }
                 }
@@ -8065,7 +8173,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // (`CodecSelectionPolicy` can flip H.264/HEVC on an FPS change
             // alone). It is a genuine encode success — counted above — but
             // it must never be published as if the current session made it.
-            guard let sessionCodec else { return noteOutput(.stale) }
+            guard let sessionCodec else {
+                queue.async { selfBox.currentOnQueue()?.changeReference = nil }   // never sent
+                return noteOutput(.stale)
+            }
             let keyframe = MacSender.isKeyframe(buffer)
             guard let data = MacSender.annexB(from: buffer, codec: sessionCodec) else { return noteOutput(.failed) }
             noteOutput(.sent, bytes: data.count, keyframe: keyframe)
@@ -8097,6 +8208,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         if submitStatus == noErr {
             videoWork.encoded += 1
+            changeReference = pixelBuffer
             // Encode submission commits this frame to the pipeline; stale in-flight
             // encodes started before a drop won't reach here again, so cancel replay.
             cancelDropReplayTimer()
@@ -8767,6 +8879,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// capture was healthy and streaming.
     private func invalidateCapturePipeline(discardingLastFrame: Bool = false) {
         pipelineState.bumpCaptureGeneration()
+        streamHealthState.withLock { $0.captureMode = nil }
+        changeReference = nil
         if discardingLastFrame {
             lastPixelBuffer = nil
             diagnosticsLastCapturePTS = nil
@@ -8814,6 +8928,7 @@ extension MacSender: MacSenderTransportDelegate {
         redialAttempts = 0
         disconnectedSince = nil
         needsKeyframe = true   // new peer needs SPS/PPS + IDR
+        restartAutoPacing()    // and has no picture yet
         // Keep cached pixels: ScreenCaptureKit stays quiet on a static
         // display, and the watchdog needs them to force the reconnect IDR.
         cancelDropReplayTimer()
