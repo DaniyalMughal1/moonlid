@@ -1,11 +1,13 @@
 import AVFoundation
 import CoreImage
+import CoreMotion
 import UIKit
 import Vision
 
 struct DeskFrame: Sendable {
     let image: CGImage
     let tips: [CGPoint?]
+    let readings: [DeskReading]
     let calibration: DeskCalibration
     let timestamp: TimeInterval
 }
@@ -13,13 +15,14 @@ struct DeskFrame: Sendable {
 // All mutable state, including the AVCaptureSession and Vision request,
 // lives on one queue. Only the newest processed frame crosses to SwiftUI.
 final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unchecked Sendable {
-    enum Lens: CaseIterable { case front, rear }
     enum Failure: Error { case unsupported, unavailable }
     enum Action { case measure, reset, clearCounts }
 
     private let queue = DispatchQueue(label: "moonlid.desk.camera", qos: .userInitiated)
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let request = VNDetectHumanHandPoseRequest()
+    private let motion = CMMotionManager()
+    private var portrait = false
     private let video = AVCaptureVideoDataOutput()
     private let depth = AVCaptureDepthDataOutput()
     private let session = AVCaptureSession()
@@ -30,13 +33,18 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
     private var invertedHand = false
     private let stream = AsyncThrowingStream<DeskFrame, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
-    func start(lens: Lens, orientation: UIInterfaceOrientation) -> AsyncThrowingStream<DeskFrame, Error> {
+    func start(orientation: UIInterfaceOrientation) -> AsyncThrowingStream<DeskFrame, Error> {
         queue.async {
             do {
-                try self.configure(lens: lens, orientation: orientation)
+                try self.configure(orientation: orientation)
+                if self.motion.isDeviceMotionAvailable {
+                    self.motion.deviceMotionUpdateInterval = 1.0 / 30
+                    self.motion.startDeviceMotionUpdates()
+                }
                 self.session.startRunning()
                 if !self.session.isRunning { throw Failure.unavailable }
             } catch {
+                self.motion.stopDeviceMotionUpdates()
                 self.stream.continuation.finish(throwing: error)
             }
         }
@@ -45,6 +53,7 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
 
     func stop() {
         queue.async {
+            self.motion.stopDeviceMotionUpdates()
             self.synchronizer?.setDelegate(nil, queue: nil)
             self.session.stopRunning()
             self.stream.continuation.finish()
@@ -61,10 +70,9 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
         }
     }
 
-    private func configure(lens: Lens, orientation: UIInterfaceOrientation) throws {
-        let front = lens == .front
-        guard let device = AVCaptureDevice.default(front ? .builtInTrueDepthCamera : .builtInLiDARDepthCamera,
-                                                   for: .video, position: front ? .front : .back) else {
+    private func configure(orientation: UIInterfaceOrientation) throws {
+        portrait = orientation == .portrait
+        guard let device = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) else {
             throw Failure.unsupported
         }
         let input = try AVCaptureDeviceInput(device: device)
@@ -125,7 +133,7 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
         }
         if rgb.isVideoStabilizationSupported { rgb.preferredVideoStabilizationMode = .off }
         request.maximumHandCount = 1
-        let sync = AVCaptureDataOutputSynchronizer(dataOutputs: [depth, video])
+        let sync = AVCaptureDataOutputSynchronizer(dataOutputs: [video, depth])
         sync.setDelegate(self, queue: queue)
         synchronizer = sync
     }
@@ -156,81 +164,101 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
                                 didOutput collection: AVCaptureSynchronizedDataCollection) {
         autoreleasepool {
             guard let rgb = collection.synchronizedData(for: video) as? AVCaptureSynchronizedSampleBufferData,
-                  let map = collection.synchronizedData(for: depth) as? AVCaptureSynchronizedDepthData,
-                  !rgb.sampleBufferWasDropped, !map.depthDataWasDropped,
+                  !rgb.sampleBufferWasDropped,
                   let pixels = CMSampleBufferGetImageBuffer(rgb.sampleBuffer) else { return }
             // Across the desk the fingers can point down in the preview.
             // Remember the working orientation and retry the opposite one
             // only when Vision loses both tips during hand tracking.
-            func detect(inverted: Bool) throws -> (present: Bool, pads: [[CGPoint]]) {
+            func detect(inverted: Bool) throws -> [Pad] {
                 let handler = VNImageRequestHandler(cvPixelBuffer: pixels, orientation: inverted ? .down : .up)
                 try handler.perform([request])
                 let hand = request.results?.first
-                let pads = [pad(hand, .indexTip, .indexDIP), pad(hand, .middleTip, .middleDIP)]
-                guard inverted else { return (hand != nil, pads) }
-                return (hand != nil, pads.map { $0.map { CGPoint(x: 1 - $0.x, y: 1 - $0.y) } })
+                return [pad(hand, .indexTip, .indexDIP, .indexMCP, inverted),
+                        pad(hand, .middleTip, .middleDIP, .middleMCP, inverted)]
             }
-            guard var detection = try? detect(inverted: invertedHand) else { return }
-            if calibration.step != .desk, detection.pads.allSatisfy(\.isEmpty),
-               let other = try? detect(inverted: !invertedHand), !other.pads.allSatisfy(\.isEmpty) {
+            guard var pads = try? detect(inverted: invertedHand) else { return }
+            if pads.allSatisfy({ $0.points.isEmpty }),
+               let other = try? detect(inverted: !invertedHand), other.contains(where: { !$0.points.isEmpty }) {
                 invertedHand.toggle()
-                detection = other
+                pads = other
             }
-            let pads = detection.pads
-            let tips = pads.map { $0.isEmpty ? nil : $0[$0.count / 2] }
+            let tips = pads.map { $0.points.isEmpty ? nil : $0.points[1] }
             let time = CMTimeGetSeconds(rgb.sampleBuffer.presentationTimeStamp)
-            let buffer = map.depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
-            guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
-            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
-            let values = base.assumingMemoryBound(to: Float.self)
-            let stride = CVPixelBufferGetBytesPerRow(buffer) / MemoryLayout<Float>.stride
-            let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
-            // A median patch rejects depth holes and stray edge pixels.
-            func depthMM(_ point: CGPoint) -> Double? {
-                let x = Int(point.x * CGFloat(width)), y = Int(point.y * CGFloat(height))
-                guard x > 0, x < width - 1, y > 0, y < height - 1 else { return nil }
-                var samples = [Float]()
-                for row in (y-1)...(y+1) {
-                    for col in (x-1)...(x+1) {
-                        let value = values[row * stride + col]
-                        if value.isFinite && value > 0 { samples.append(value) }
-                    }
-                }
-                guard samples.count >= 5 else { return nil }
-                samples.sort()
-                return Double(samples[samples.count / 2]) * 1000
+            let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+            let gravity = motion.deviceMotion.map { SIMD3($0.gravity.x, $0.gravity.y, $0.gravity.z) }
+            var readings = pads.map { pad -> DeskReading in
+                guard let base = pad.base, !pad.points.isEmpty else { return DeskReading() }
+                return DeskReading(pose: DeskReading.pose(tip: pad.points[1], base: base, size: size))
             }
-            let geometry = projection(for: map.depthData, width: width, height: height)
-            projection = geometry
-            let grid = DeskSurface.grid.map { depthMM($0) ?? .nan }
-            let readings = pads.map { pad -> Double? in
-                guard let surface = calibration.surface, !pad.isEmpty,
-                      surface.area.contains(pad[pad.count / 2]) else { return nil }
-                // Oblique views often put the outermost tip on the desk
-                // silhouette. Compare heights along the visible finger pad.
-                let heights = pad.compactMap { point -> Double? in
-                    guard let z = depthMM(point) else { return nil }
-                    return surface.clearance(at: point, depth: z)
-                }.sorted()
-                guard heights.count >= 2 else { return nil }
-                return heights[heights.count / 2]
+            // Video drives the preview and pose calibration even on frames
+            // where TrueDepth returns no matching data.
+            if portrait, let gravity,
+               let map = collection.synchronizedData(for: depth) as? AVCaptureSynchronizedDepthData,
+               !map.depthDataWasDropped {
+                addHeights(to: &readings, pads: pads, data: map.depthData, gravity: gravity)
             }
-            calibration.process(grid: grid, projection: geometry, handPresent: detection.present,
-                                readings: readings, time: time)
+            calibration.process(readings, gravity: gravity, time: time)
             let source = CIImage(cvPixelBuffer: pixels)
             guard let image = context.createCGImage(source, from: source.extent) else { return }
-            stream.continuation.yield(DeskFrame(image: image, tips: tips, calibration: calibration,
-                                               timestamp: CACurrentMediaTime()))
+            stream.continuation.yield(DeskFrame(image: image, tips: tips, readings: readings,
+                                               calibration: calibration, timestamp: CACurrentMediaTime()))
         }
     }
 
-    private func pad(_ hand: VNHumanHandPoseObservation?, _ tip: VNHumanHandPoseObservation.JointName,
-                     _ joint: VNHumanHandPoseObservation.JointName) -> [CGPoint] {
-        guard let hand, let p = try? hand.recognizedPoint(tip), p.confidence >= 0.5,
-              let q = try? hand.recognizedPoint(joint), q.confidence >= 0.4 else { return [] }
-        return [CGFloat(0.12), 0.25, 0.38].map { t in
-            CGPoint(x: p.x + t * (q.x - p.x), y: 1 - (p.y + t * (q.y - p.y)))
+    private func addHeights(to readings: inout [DeskReading], pads: [Pad], data: AVDepthData,
+                            gravity: SIMD3<Double>) {
+        let buffer = data.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        let values = base.assumingMemoryBound(to: Float.self)
+        let stride = CVPixelBufferGetBytesPerRow(buffer) / MemoryLayout<Float>.stride
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        // A median patch rejects depth holes and stray edge pixels.
+        func depthMM(_ point: CGPoint) -> Double? {
+            let x = Int(point.x * CGFloat(width)), y = Int(point.y * CGFloat(height))
+            guard x > 0, x < width - 1, y > 0, y < height - 1 else { return nil }
+            var samples = [Float]()
+            for row in (y-1)...(y+1) {
+                for col in (x-1)...(x+1) {
+                    let value = values[row * stride + col]
+                    if value.isFinite && value > 0 { samples.append(value) }
+                }
+            }
+            guard samples.count >= 5 else { return nil }
+            samples.sort()
+            return Double(samples[samples.count / 2]) * 1000
         }
+        let geometry = projection(for: data, width: width, height: height)
+        projection = geometry
+        for i in pads.indices {
+            let heights = pads[i].points.compactMap { point -> Double? in
+                guard let z = depthMM(point) else { return nil }
+                return DeskReading.height(at: point, depth: z, projection: geometry, gravity: gravity)
+            }.sorted()
+            if heights.count >= 2 { readings[i].height = heights[heights.count / 2] }
+        }
+    }
+
+    private struct Pad {
+        var points: [CGPoint] = []
+        var base: CGPoint?
+    }
+
+    private func pad(_ hand: VNHumanHandPoseObservation?, _ tip: VNHumanHandPoseObservation.JointName,
+                     _ joint: VNHumanHandPoseObservation.JointName, _ base: VNHumanHandPoseObservation.JointName,
+                     _ inverted: Bool) -> Pad {
+        guard let hand, let p = try? hand.recognizedPoint(tip), p.confidence >= 0.5,
+              let q = try? hand.recognizedPoint(joint), q.confidence >= 0.4 else { return Pad() }
+        func oriented(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            inverted ? CGPoint(x: 1 - x, y: y) : CGPoint(x: x, y: 1 - y)
+        }
+        var pad = Pad(points: [CGFloat(0.12), 0.25, 0.38].map { t in
+            oriented(p.x + t * (q.x - p.x), p.y + t * (q.y - p.y))
+        })
+        if let knuckle = try? hand.recognizedPoint(base), knuckle.confidence >= 0.35 {
+            pad.base = oriented(knuckle.x, knuckle.y)
+        }
+        return pad
     }
 }

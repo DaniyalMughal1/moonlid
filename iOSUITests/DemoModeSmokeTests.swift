@@ -336,7 +336,8 @@ extension DemoModeSmokeTests {
         entry.tap()
         let start = app.buttons["deskCameraStart"]
         XCTAssertTrue(start.waitForExistence(timeout: 4))
-        app.buttons["Rear · LiDAR"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Front camera test"].exists)
+        XCTAssertFalse(app.buttons["Rear · LiDAR"].exists)
         XCTAssertTrue(start.isHittable)
         XCTAssertFalse(app.buttons["Stop"].exists)
     }

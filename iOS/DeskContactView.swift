@@ -4,7 +4,6 @@ import SwiftUI
 /// Deliberately independent of the receiver, pairing and remote input.
 struct DeskContactView: View {
     @Environment(\.scenePhase) private var scene
-    @State private var lens = DeskCamera.Lens.front
     @State private var runID: UUID?
     @State private var camera: DeskCamera?
     @State private var frame: DeskFrame?
@@ -16,11 +15,6 @@ struct DeskContactView: View {
             let wide = geometry.size.width > geometry.size.height
             ScrollView {
                 VStack(spacing: 16) {
-                    Picker("Depth camera", selection: $lens) {
-                        Text("Front · TrueDepth").tag(DeskCamera.Lens.front)
-                        Text("Rear · LiDAR").tag(DeskCamera.Lens.rear)
-                    }
-                    .pickerStyle(.segmented)
                     if let frame {
                         let layout = wide ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 12))
                         layout {
@@ -53,11 +47,6 @@ struct DeskContactView: View {
                 }
             }
         }
-        .onChange(of: lens) { _ in
-            let running = runID != nil
-            stop()
-            if running { start() }
-        }
         .onChange(of: scene) { phase in
             if phase == .background || (phase == .inactive && camera != nil) { stop() }
         }
@@ -67,11 +56,11 @@ struct DeskContactView: View {
 
     private var introduction: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Label("Test desk contact", systemImage: "hand.point.down")
+            Label("Front camera test", systemImage: "hand.point.down")
                 .font(.title3.bold())
             setupDiagram
-            Text("Rest the bottom edge of the phone directly on the desk in portrait. Lean the top toward your fingers at about 45°, with the selected camera facing down. Brace the phone so it stays still.")
-            Text("Measure the empty desk, then rest and lift your index and middle fingers. Use your other hand for the controls.")
+            Text("Rest the bottom edge of the phone directly on the desk in portrait. Lean the top toward your fingers at about 45°, with the screen facing down toward your hand. Brace the phone so it stays still.")
+            Text("Keep your palm down. Use your other hand to record two poses with your index and middle fingers, first resting on the desk and then lifted.")
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -79,7 +68,7 @@ struct DeskContactView: View {
             Button("Start Camera") { start() }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("deskCameraStart")
-            Text("Camera and depth data stay on this device. Nothing is saved or sent to the Mac. Stopping clears calibration.")
+            Text("Video, depth and phone tilt stay on this device. Nothing is saved or sent to the Mac. Stopping clears calibration.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
         .frame(maxWidth: 530, alignment: .leading)
@@ -123,15 +112,9 @@ struct DeskContactView: View {
         Image(decorative: frame.image, scale: 1)
             .resizable()
             .scaledToFit()
-            .scaleEffect(x: lens == .front ? -1 : 1, y: 1)
+            .scaleEffect(x: -1, y: 1)
             .overlay {
                 GeometryReader { geo in
-                    let zone = frame.calibration.surface?.area ?? DeskSurface.zone
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(.white, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
-                        .shadow(radius: 2)
-                        .frame(width: zone.width * geo.size.width, height: zone.height * geo.size.height)
-                        .position(x: (lens == .front ? 1 - zone.midX : zone.midX) * geo.size.width, y: zone.midY * geo.size.height)
                     ForEach(frame.tips.indices, id: \.self) { i in
                         if let p = frame.tips[i] {
                             let state = frame.calibration.fingers.isEmpty ? DeskFinger.State.unknown : frame.calibration.fingers[i].state
@@ -141,7 +124,7 @@ struct DeskContactView: View {
                                 .frame(width: 22, height: 22)
                                 .background(color(state), in: Circle())
                                 .overlay(Circle().stroke(.white, lineWidth: 1.5))
-                                .position(x: (lens == .front ? 1 - p.x : p.x) * geo.size.width,
+                                .position(x: (1 - p.x) * geo.size.width,
                                           y: p.y * geo.size.height)
                         }
                     }
@@ -162,11 +145,6 @@ struct DeskContactView: View {
     private func controls(_ frame: DeskFrame) -> some View {
         let lab = frame.calibration
         return VStack(alignment: .leading, spacing: 10) {
-            if let surface = lab.surface {
-                Label("Phone tilt ≈ \(Int(surface.tiltDegrees.rounded()))° · Lens height ≈ \(Int((surface.cameraHeight / 10).rounded())) cm",
-                      systemImage: "angle")
-                    .font(.footnote).monospacedDigit()
-            }
             if let problem = lab.problem {
                 Text(message(problem)).font(.footnote).foregroundStyle(.orange)
             }
@@ -184,13 +162,22 @@ struct DeskContactView: View {
                         Text("\(finger.count) hits").monospacedDigit()
                     }
                     if let delta = finger.difference {
-                        Text("Lift \(Int(delta.rounded())) mm · Calibrated lift \(Int(finger.separation.rounded())) mm")
-                            .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                        switch finger.source {
+                        case .depth:
+                            Text("Depth · Lift \(Int(delta.rounded())) mm")
+                                .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                        case .pose:
+                            Text("Pose estimate · \(Int((100 * delta / finger.separation).rounded()))% of calibrated lift")
+                                .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                        }
                     } else {
-                        Text("Keep this fingertip visible inside the box.").font(.caption)
+                        switch finger.source {
+                        case .depth: Text("Depth lost. Move a little farther from the phone.").font(.caption)
+                        case .pose: Text("Keep this fingertip and its knuckle visible.").font(.caption)
+                        }
                     }
                 }
-                Text("Slide toward the phone and back, then hover and tap. Lift is measured from your resting pose perpendicular to the desk.")
+                Text("Slide, hover and tap. A hit counts when a finger goes from hover to touch. Pose estimates depend on how you bend your fingers.")
                     .font(.footnote).foregroundStyle(.secondary)
                 HStack {
                     Button("Clear Hits") { camera?.perform(.clearCounts) }
@@ -200,24 +187,39 @@ struct DeskContactView: View {
             } else {
                 let step = lab.step
                 switch step {
-                case .desk:
-                    Text("1 of 3 · Empty desk").font(.headline)
-                    Text("Rest the bottom edge on the desk. Lean the phone at about 45°. Move your hand out of view. Measure to find the usable area.")
                 case .rest:
-                    Text("2 of 3 · Touch").font(.headline)
-                    Text("Rest both fingertips slightly apart inside the new dashed box. Move your hand farther from the phone if needed.")
+                    Text("1 of 2 · Touch").font(.headline)
+                    Text("Rest your index and middle fingertips on the desk, slightly apart. Keep the two markers visible.")
                 case .hover:
-                    Text("3 of 3 · Hover").font(.headline)
-                    Text("Raise both fingers about 1–2 cm. Keep the same hand angle and hold still.")
+                    Text("2 of 2 · Hover").font(.headline)
+                    Text("Leave your palm on the desk. Lift both fingers 1–2 cm above the same spots and hold still.")
                 case .test: EmptyView()
                 }
+                HStack(spacing: 18) {
+                    ForEach(frame.readings.indices, id: \.self) { i in
+                        let reading = frame.readings[i]
+                        HStack(spacing: 5) {
+                            Text(i == 0 ? "Index" : "Middle").bold()
+                            if reading.height != nil {
+                                Text("Depth")
+                            } else if reading.pose != nil {
+                                Text("Pose")
+                            } else {
+                                Text("Searching…").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .font(.footnote)
+                if frame.readings.contains(where: { $0.height == nil && $0.pose == nil }) {
+                    Text("Show your fingertips and knuckles. Move your hand farther from the phone if needed.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 HStack {
-                    Button("Measure") { camera?.perform(.measure) }
+                    Button(step == .rest ? "Record Touch" : "Record Hover") { camera?.perform(.measure) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(lab.collecting || lab.problem == .obscured || (step != .desk && !frame.tips.allSatisfy { point in
-                            point.flatMap { lab.surface?.area.contains($0) } ?? false
-                        }))
-                    if step != .desk {
+                        .disabled(lab.collecting || frame.readings.contains { $0.height == nil && $0.pose == nil })
+                    if step == .hover {
                         Button("Start Over") { camera?.perform(.reset) }
                     }
                 }
@@ -231,12 +233,9 @@ struct DeskContactView: View {
 
     private func message(_ problem: DeskCalibration.Problem) -> String {
         switch problem {
-        case .handInFrame: String(localized: "Hand in view. Clear the frame and retry.")
-        case .unstableDesk: String(localized: "Too little flat desk in range. Keep the base on the desk, tilt the phone a little more upright and retry on a clear, matte area.")
-        case .obscured: String(localized: "Move your hand aside so the camera can see the desk again.")
-        case .missingTips: String(localized: "Lost a fingertip. Separate your fingers and retry.")
-        case .unclearContact: String(localized: "Couldn’t distinguish touch from hover. Repeat both poses with a clearer lift.")
-        case .moved: String(localized: "Desk depth changed. Measure the empty desk again.")
+        case .missingTips: String(localized: "Tracking paused. Show both fingers and their knuckles, then retry.")
+        case .unclearContact: String(localized: "The two poses looked too similar. Try lifting your fingers a little higher with your palm down.")
+        case .moved: String(localized: "Phone tilt changed. Record both poses again.")
         }
     }
 
@@ -272,14 +271,14 @@ struct DeskContactView: View {
                 let age = CACurrentMediaTime() - (frame?.timestamp ?? startTime)
                 if age > (frame == nil ? 8 : 1.5) {
                     stop()
-                    failure = String(localized: "The camera stopped delivering depth. Check the lens and try again.")
+                    failure = String(localized: "The front camera stopped. Check the lens and try again.")
                     return
                 }
             }
         }
         defer { watchdog.cancel() }
         do {
-            for try await next in capture.start(lens: lens, orientation: orientation) {
+            for try await next in capture.start(orientation: orientation) {
                 guard runID == id, !Task.isCancelled else { return }
                 frame = next
             }
@@ -287,9 +286,9 @@ struct DeskContactView: View {
             guard runID == id else { return }
             stop()
             if case DeskCamera.Failure.unsupported = error {
-                failure = String(localized: "This camera doesn’t support the required depth format. Try the other camera.")
+                failure = String(localized: "This test requires a compatible front TrueDepth camera.")
             } else {
-                failure = String(localized: "Couldn’t start the depth camera. Close other camera apps and retry.")
+                failure = String(localized: "Couldn’t start the front camera. Close other camera apps and retry.")
             }
         }
     }

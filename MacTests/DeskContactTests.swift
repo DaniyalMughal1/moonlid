@@ -2,40 +2,45 @@ import XCTest
 import CoreGraphics
 
 final class DeskContactTests: XCTestCase {
-    private let flat = Array(repeating: 450.0, count: DeskSurface.grid.count)
-
     private let projection = DeskProjection(size: CGSize(width: 720, height: 1280),
                                             focal: CGPoint(x: 950, y: 950),
                                             principal: CGPoint(x: 360, y: 640))
+    private let rest = DeskReading(height: -90)
+    private let hover = DeskReading(height: -70)
+    private let down = DeskReading(pose: SIMD2(0.01, 0.22))
+    private let up = DeskReading(pose: SIMD2(0.01, 0.17))
 
-    func testSlideAndLiftAcrossAngledDesk() throws {
-        // Synthesize independent pinhole observations of a finger at a
-        // fixed height above a desk, with camera pitch and small roll.
-        for degrees in [0.0, 30, 45, 60] {
+    private func samples(_ reading: DeskReading) -> [DeskReading] {
+        Array(repeating: reading, count: DeskCalibration.sampleCount)
+    }
+
+    func testSlideAndLiftWithoutDeskDepth() throws {
+        // Simulate a front camera, including slight phone roll. The lens
+        // is 145 mm along the phone from its base resting on the desk.
+        for degrees in [30.0, 45, 60] {
             let angle = degrees * .pi / 180
-            func depth(_ point: CGPoint, lift: Double) -> Double {
+            let gravity = SIMD3(-0.28 * sin(angle), -0.96 * sin(angle), cos(angle))
+            let height = 145 * sin(angle)
+            func reading(_ point: CGPoint, lift: Double) throws -> DeskReading {
                 let x = (point.x * 720 - 360) / 950
                 let y = (point.y * 1280 - 640) / 950
                 let slope = 0.28 * x + 0.96 * y
-                return (225 - lift) / (cos(angle) + sin(angle) * slope)
+                let z = (height - lift) / (cos(angle) + sin(angle) * slope)
+                let value = try XCTUnwrap(DeskReading.height(at: point, depth: z,
+                                                            projection: projection, gravity: gravity))
+                XCTAssertEqual(value, lift - height, accuracy: 0.01)
+                return DeskReading(height: value)
             }
-            let desk = DeskSurface.grid.map { depth($0, lift: 0) }
-            let surface = try XCTUnwrap(DeskSurface(frames: [desk, desk, flat], projection: projection))
-            XCTAssertEqual(surface.tiltDegrees, degrees, accuracy: 0.01)
-            XCTAssertEqual(surface.cameraHeight, 225, accuracy: 0.01)
-            XCTAssertTrue(surface.matches(desk))
-            XCTAssertFalse(surface.matches(flat))
-            XCTAssertNil(surface.clearance(at: .zero, depth: 200))
-            var finger = try XCTUnwrap(DeskFinger(rest: [12], hover: [27]))
+            let center = CGPoint(x: 0.5, y: 0.4)
+            var finger = try XCTUnwrap(DeskFinger(rest: samples(try reading(center, lift: 12)),
+                                                  hover: samples(try reading(center, lift: 27))))
             var time = 0.0
             for lift in [27.0, 12, 27] {
                 for j in 0...10 {
-                    let point = CGPoint(x: 0.75 - Double(j) * 0.05, y: 0.29 + Double(j) * 0.05)
-                    let z = depth(point, lift: lift)
-                    let distance = try XCTUnwrap(surface.clearance(at: point, depth: z))
-                    XCTAssertEqual(distance, lift, accuracy: 0.01)
+                    let point = CGPoint(x: 0.75 - Double(j) * 0.05, y: 0.2 + Double(j) * 0.035)
                     time += 0.04
-                    finger.update(clearance: distance, time: time)
+                    finger.update(try reading(point, lift: lift), time: time)
+                    XCTAssertEqual(try XCTUnwrap(finger.difference), lift - 12, accuracy: 0.01)
                     if j > 0 { XCTAssertEqual(finger.state, lift == 12 ? .touching : .hover) }
                 }
             }
@@ -43,85 +48,80 @@ final class DeskContactTests: XCTestCase {
         }
     }
 
-    func testBottomEdgeOnDeskWithNearDepthMissing() throws {
-        // Lens 145 mm along the phone from the bottom edge, at 45°.
-        // Simulate a sensor that returns no depth closer than 200 mm.
-        let height = 145 / sqrt(2.0)
-        func depth(_ p: CGPoint, lift: Double = 0) -> Double {
-            let z = (height - lift) * sqrt(2) / (1 + (p.y * 1280 - 640) / 950)
-            return z >= 200 && p.x >= 0.2 ? z : .nan
+    func testInvalidDepthAndMotionAreIgnored() {
+        let p = CGPoint(x: 0.5, y: 0.5)
+        for depth in [Double.nan, .infinity, 0, 1600] {
+            XCTAssertNil(DeskReading.height(at: p, depth: depth, projection: projection, gravity: SIMD3(0,0,1)))
         }
-        let desk = DeskSurface.grid.map { depth($0) }
-        let surface = try XCTUnwrap(DeskSurface(frames: [desk], projection: projection))
-        XCTAssertEqual(surface.cameraHeight, height, accuracy: 0.01)
-        XCTAssertEqual(surface.tiltDegrees, 45, accuracy: 0.01)
-        XCTAssertTrue(surface.matches(desk))
-        XCTAssertLessThan(surface.area.maxY, 0.3)
-        XCTAssertGreaterThanOrEqual(surface.area.minX, 0.2)
-        XCTAssertNil(surface.clearance(at: CGPoint(x: 0.5, y: 0.5), depth: 145))
-        var finger = try XCTUnwrap(DeskFinger(rest: [10], hover: [25]))
+        XCTAssertNil(DeskReading.height(at: p, depth: 200, projection: projection, gravity: .zero))
+        XCTAssertNil(DeskReading.height(at: p, depth: 200, projection: projection, gravity: SIMD3(0,0,-1)))
+        XCTAssertNil(DeskReading.pose(tip: p, base: p, size: projection.size))
+    }
+
+    func testPoseOnlyIgnoresWholeHandTranslation() throws {
+        func pose(_ x: Double, _ y: Double, lifted: Bool) -> DeskReading {
+            let vector = DeskReading.pose(tip: CGPoint(x: x + 0.01, y: y + (lifted ? 0.17 : 0.22)),
+                                          base: CGPoint(x: x, y: y), size: projection.size)
+            return DeskReading(pose: vector)
+        }
+        var lab = DeskCalibration()
         var time = 0.0
-        for lift in [25.0, 10, 25] {
-            for y in [0.08, 0.11, 0.14] {
-                let p = CGPoint(x: 0.5, y: y)
-                let clearance = try XCTUnwrap(surface.clearance(at: p, depth: depth(p, lift: lift)))
-                XCTAssertEqual(clearance, lift, accuracy: 0.01)
+        func frames(_ lifted: Bool, x: Double, y: Double) {
+            for _ in 0..<DeskCalibration.sampleCount {
                 time += 0.04
-                finger.update(clearance: clearance, time: time)
+                let reading = pose(x, y, lifted: lifted)
+                lab.process([reading, reading], gravity: nil, time: time)
             }
-            XCTAssertEqual(finger.state, lift == 10 ? .touching : .hover)
         }
-        XCTAssertEqual(finger.count, 1)
+        lab.capture()
+        frames(false, x: 0.4, y: 0.4)
+        lab.capture()
+        frames(true, x: 0.4, y: 0.4)
+        XCTAssertEqual(lab.step, .test)
+        frames(true, x: 0.2, y: 0.6)
+        frames(true, x: 0.7, y: 0.1)
+        XCTAssertEqual(lab.fingers.map(\.state), [.hover, .hover])
+        XCTAssertEqual(lab.fingers.map(\.count), [0,0])
+        frames(false, x: 0.6, y: 0.2)
+        XCTAssertEqual(lab.fingers.map(\.state), [.touching, .touching])
+        XCTAssertEqual(lab.fingers.map(\.count), [1,1])
     }
 
-    func testRejectsDisconnectedStrips() {
-        let fragmented = DeskSurface.grid.map { p in
-            p.y < 0.12 || p.y > 0.88 ? 250.0 : .nan
+    func testChoosesPoseWhenDepthIsSparseOrUnreliable() throws {
+        let touch = DeskReading(height: -90, pose: down.pose)
+        let lifted = DeskReading(height: -70, pose: up.pose)
+        let good = try XCTUnwrap(DeskFinger(rest: samples(touch), hover: samples(lifted)))
+        guard case .depth = good.source else { return XCTFail("Expected depth") }
+        var sparse = samples(lifted)
+        for i in 0..<5 { sparse[i].height = nil }
+        let bad = samples(DeskReading(height: -89, pose: up.pose))
+        for readings in [sparse, bad] {
+            var finger = try XCTUnwrap(DeskFinger(rest: samples(touch), hover: readings))
+            guard case .pose = finger.source else { return XCTFail("Expected pose") }
+            finger.update(up, time: 0.01)
+            finger.update(up, time: 0.05)
+            XCTAssertEqual(finger.state, .hover)
+            finger.update(rest, time: 0.09)
+            XCTAssertEqual(finger.state, .unknown)
         }
-        XCTAssertNil(DeskSurface(frames: [fragmented], projection: projection))
     }
 
-    func testObliqueDeskWithNoiseHolesAndDistantBackground() throws {
-        func depth(_ p: CGPoint) -> Double {
-            300 * sqrt(2) / (1 + (p.y * 1280 - 640) / 950)
-        }
-        let grid = DeskSurface.grid.enumerated().map { i, p -> Double in
-            if p.y < 0.39 { return 1300 }
-            if i.isMultiple(of: 9) { return .nan }
-            return depth(p) + Double(i % 5 - 2)
-        }
-        let surface = try XCTUnwrap(DeskSurface(frames: [grid], projection: projection))
-        XCTAssertEqual(surface.tiltDegrees, 45, accuracy: 1)
-        XCTAssertEqual(surface.cameraHeight, 300, accuracy: 2)
-        XCTAssertTrue(surface.matches(grid))
-        let center = CGPoint(x: 0.5, y: 0.5)
-        XCTAssertNil(surface.clearance(at: center, depth: .nan))
-        XCTAssertEqual(try XCTUnwrap(surface.clearance(at: center, depth: depth(center))), 0, accuracy: 1)
-    }
-
-    func testMissingDepthAndUnstableReference() throws {
-        XCTAssertNil(DeskSurface(frames: [], projection: projection))
-        XCTAssertNil(DeskSurface(frames: [[100]], projection: projection))
-        XCTAssertNil(DeskSurface(frames: [flat.map { _ in .nan }], projection: projection))
-        XCTAssertNil(DeskSurface(frames: [flat, flat.map { $0 + 25 }], projection: projection))
-        var hole = flat
-        hole[hole.count / 2] = .nan
-        let partial = try XCTUnwrap(DeskSurface(frames: [hole], projection: projection))
-        let point = CGPoint(x: 0.51, y: 0.55)
-        XCTAssertEqual(try XCTUnwrap(partial.clearance(at: point, depth: 435)), 15, accuracy: 0.001)
-        XCTAssertNil(DeskFinger(rest: [0], hover: [15]))
-        XCTAssertNil(DeskFinger(rest: [12], hover: [15]))
-        XCTAssertNil(DeskFinger(rest: [12], hover: [.nan]))
-        XCTAssertNil(DeskFinger(rest: [6,12,18], hover: [20,20,20]))
+    func testRejectsIndistinguishableOrNoisyPoses() {
+        XCTAssertNil(DeskFinger(rest: samples(down), hover: samples(down)))
+        XCTAssertNil(DeskFinger(rest: samples(rest), hover: samples(DeskReading(height: -88))))
+        XCTAssertNil(DeskFinger(rest: samples(rest), hover: samples(DeskReading(height: .nan))))
+        let noisy = (0..<DeskCalibration.sampleCount).map { DeskReading(height: -90 + Double($0 % 3 - 1) * 9) }
+        XCTAssertNil(DeskFinger(rest: noisy, hover: samples(hover)))
+        XCTAssertNil(DeskFinger(rest: [], hover: []))
     }
 
     func testHysteresisOcclusionAndStalls() throws {
-        var finger = try XCTUnwrap(DeskFinger(rest: [10], hover: [30]))
+        var finger = try XCTUnwrap(DeskFinger(rest: samples(rest), hover: samples(hover)))
         var time = 0.0
         func feed(_ values: [Double?]) {
             for value in values {
                 time += 0.04
-                finger.update(clearance: value, time: time)
+                finger.update(DeskReading(height: value.map { $0 - 100 }), time: time)
             }
         }
         feed([30,30,10,19])
@@ -142,61 +142,40 @@ final class DeskContactTests: XCTestCase {
         XCTAssertEqual(finger.state, .unknown)
     }
 
-    func testCalibrationAndIndependentFingers() {
+    func testCalibrationRetryMixedSourcesAndTiltReset() {
         var lab = DeskCalibration()
         var time = 0.0
-        func frames(_ values: [Double?], number: Int = DeskCalibration.sampleCount) {
-            for _ in 0..<number {
+        func frames(_ readings: [DeskReading]) {
+            for _ in 0..<DeskCalibration.sampleCount {
                 time += 0.04
-                lab.process(grid: flat, projection: projection, handPresent: !values.isEmpty, readings: values, time: time)
+                lab.process(readings, gravity: SIMD3(0,-0.707,0.707), time: time)
             }
         }
-        lab.capture()
-        frames([10,14])
-        XCTAssertEqual(lab.problem, .handInFrame)
-        lab.capture()
-        frames([])
         XCTAssertEqual(lab.step, .rest)
         lab.capture()
-        frames([10,nil])
+        frames([rest, DeskReading()])
         XCTAssertEqual(lab.problem, .missingTips)
         lab.capture()
-        frames([10,nil], number: 2)
-        XCTAssertTrue(lab.collecting)
-        frames([10,14])
+        frames([rest, down])
+        XCTAssertEqual(lab.step, .hover)
         lab.capture()
-        frames([11,15])
+        frames([hover, down])
         XCTAssertEqual(lab.problem, .unclearContact)
-        XCTAssertEqual(lab.step, .rest)
+        XCTAssertEqual(lab.step, .hover)
         lab.capture()
-        frames([10,14])
-        lab.capture()
-        frames([30,32])
+        frames([hover, up])
         XCTAssertEqual(lab.step, .test)
-        frames([30,32])
-        frames([11,31])
-        XCTAssertEqual(lab.fingers.map(\.state), [.touching, .hover])
-        frames([nil,15])
-        XCTAssertEqual(lab.fingers.map(\.state), [.unknown, .touching])
-        XCTAssertEqual(lab.fingers.map(\.count), [1,1])
-        frames([30,32])
-        for _ in 0..<8 {
-            time += 0.04
-            lab.process(grid: flat.map { _ in .nan }, projection: projection,
-                        handPresent: true, readings: [10,14], time: time)
-        }
-        XCTAssertEqual(lab.problem, .obscured)
-        XCTAssertEqual(lab.step, .test)
-        XCTAssertEqual(lab.fingers.map(\.state), [.unknown, .unknown])
-        frames([10,14])
         XCTAssertNil(lab.problem)
+        frames([hover, up])
+        frames([rest, up])
+        XCTAssertEqual(lab.fingers.map(\.state), [.touching, .hover])
+        frames([DeskReading(), down])
+        XCTAssertEqual(lab.fingers.map(\.state), [.unknown, .touching])
         XCTAssertEqual(lab.fingers.map(\.count), [1,1])
         lab.resetCounts()
         XCTAssertEqual(lab.fingers.map(\.count), [0,0])
-        for _ in 0..<6 {
-            lab.process(grid: flat.map { $0 + 40 }, projection: projection, handPresent: false, readings: [], time: time)
-        }
-        XCTAssertEqual(lab.step, .desk)
+        lab.process([], gravity: SIMD3(0,-0.8,0.6), time: time + 0.04)
+        XCTAssertEqual(lab.step, .rest)
         XCTAssertEqual(lab.problem, .moved)
         XCTAssertTrue(lab.fingers.isEmpty)
     }
