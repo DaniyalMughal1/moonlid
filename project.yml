@@ -463,6 +463,7 @@ targets:
       - Shared/RemoteViewport.swift
       - Shared/ReceiverPanelGeometry.swift
       - Shared/PointerGestureEngine.swift
+      - Shared/DeskContact.swift
       - Shared/ScrollMomentum.swift
       - Shared/CursorPresentationPacer.swift
       - Shared/OffscreenCursorLocator.swift
@@ -591,6 +592,7 @@ targets:
     info:
       path: iOS/Info.plist
       properties:
+        NSCameraUsageDescription: Test fingertip contact with your desk using the camera and depth sensor. Images stay on this device and are never saved.
         NSMicrophoneUsageDescription: Live speech sends what you say into the Mac's virtual microphone while you hold to talk or turn hands-free on. Nothing is recorded or kept.
         CFBundleDisplayName: Moonlid
         # Shown by some system UI (e.g. the menu bar when the iPad app runs on a Mac). Not an

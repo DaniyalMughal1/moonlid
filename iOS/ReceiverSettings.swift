@@ -820,6 +820,16 @@ private struct InputSettingsPage: View {
                 Text("Input Mode")
             }
             Section {
+                NavigationLink {
+                    DeskContactView()
+                } label: {
+                    Label("Camera Trackpad Test", systemImage: "hand.point.down")
+                }
+                .settingsAnchor("deskContact")
+            } footer: {
+                Text("Test desk contact and hovering locally. This experiment never moves the Mac pointer.")
+            }
+            Section {
                 HStack {
                     Text("Trackpad Sensitivity")
                     Spacer()

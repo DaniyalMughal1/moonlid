@@ -325,6 +325,22 @@ extension DemoModeSmokeTests {
         XCTAssertTrue(app.navigationBars["Input"].waitForExistence(timeout: 5))
     }
 
+    @MainActor
+    func testDeskCameraOptInWithoutPairing() {
+        let app = XCUIApplication()
+        app.launch()
+        openInputSettings(app)
+        let entry = app.buttons["Camera Trackpad Test"].firstMatch
+        for _ in 0..<3 where !entry.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(entry.waitForExistence(timeout: 4))
+        entry.tap()
+        let start = app.buttons["deskCameraStart"]
+        XCTAssertTrue(start.waitForExistence(timeout: 4))
+        app.buttons["Rear · LiDAR"].firstMatch.tap()
+        XCTAssertTrue(start.isHittable)
+        XCTAssertFalse(app.buttons["Stop"].exists)
+    }
+
     /// Touch Style, with Direct Touch: Classic shows the Smart Touch rows and Natural Touch
     /// doesn't, a change is remembered across a relaunch, and the device's own choice is put
     /// back. Starts from whichever style the device has (Classic for new and upgraded installs

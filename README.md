@@ -56,6 +56,16 @@ A free Xcode Personal Team works. Run `scripts/install.sh --iphone` from the sam
 2. Choose **Mirror** to see your Mac desktop. To interact, grant Moonlid Accessibility access on the Mac, allow input for this phone, then tap **Control** on the iPhone.
 3. Open the agent tray. **Manual Desktop** gives you direct control. Choose **Skydive** if you have it enabled in ChatGPT on your Mac. With [Freefall](SKYDIVE_SETUP.md#agents) and Ollama, a local model previews actions without executing them.
 
+## Camera Trackpad Test (experimental)
+
+On the iPhone, open **Settings & Help → Input → Camera Trackpad Test**. Choose front TrueDepth or rear LiDAR on supported devices. This local test works without pairing, saves no images and sends no pointer actions.
+
+1. Secure the phone above a flat, matte desk, angle the camera down and tap **Start Camera**. Keep the whole hand in view when testing.
+2. Tap **Measure** with the desk clear. Then measure your index and middle fingertips resting slightly apart inside the box. Finally, measure both hovering 1–2 cm above the same spot. Keep the phone and hand angle steady.
+3. Clear the counters. Hover for ten seconds, then tap ten times with one finger while keeping the other raised. Repeat with the other finger, then both together. Compare the hits with the expected counts and note any flickering or **Unknown** readings.
+
+Each hit requires a visible change from hover to touch. The millimetres show depth change along the camera axis relative to your resting pose. They only approximate fingertip lift. Recalibrate if you move the phone. Switching cameras or stopping clears the test.
+
 ## Voice
 
 For Skydive, connect your AirPods to the iPhone. Install [BlackHole 2ch](https://existential.audio/blackhole/) on your Mac and select it as the microphone for Skydive.
