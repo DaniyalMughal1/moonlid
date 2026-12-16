@@ -9,6 +9,7 @@
   <a href="#getting-started">Get started</a> ·
   <a href="#voice">Voice</a> ·
   <a href="#closed-lid">Closed lid</a> ·
+  <a href="docs/README.md">Docs</a> ·
   <a href="PRIVACY.md">Privacy</a>
 </p>
 
@@ -54,7 +55,7 @@ A free Xcode Personal Team works. Run `scripts/install.sh --iphone` from the sam
 
 1. Open Moonlid on both devices. Allow screen recording on the Mac and local network access on the iPhone. Pair only if the codes match.
 2. Choose **Mirror** to see your Mac desktop. To interact, grant Moonlid Accessibility access on the Mac, allow input for this phone, then tap **Control** on the iPhone.
-3. Open the agent tray. **Manual Desktop** gives you direct control. Choose **Skydive** if you have it enabled in ChatGPT on your Mac. With [Freefall](SKYDIVE_SETUP.md#agents) and Ollama, a local model previews actions without executing them.
+3. Open the agent tray. **Manual Desktop** gives you direct control. Choose **Skydive** if you have it enabled in ChatGPT on your Mac. With [Freefall](docs/guides/SKYDIVE_SETUP.md#agents) and Ollama, a local model previews actions without executing them.
 
 ## Voice
 
@@ -71,11 +72,11 @@ Keep the MacBook plugged in on a hard, ventilated surface. Start **Availability*
 
 ## Recovery
 
-Choose **Turn Sleep Back On** under **Availability** when you finish. Ending the timer alone leaves the system setting unchanged. See the [recovery guide](SKYDIVE_SETUP.md#6-recovery) for screen and microphone issues.
+Choose **Turn Sleep Back On** under **Availability** when you finish. Ending the timer alone leaves the system setting unchanged. See the [recovery guide](docs/guides/SKYDIVE_SETUP.md#6-recovery) for screen and microphone issues.
 
 To uninstall, restore sleep first, run `scripts/install.sh --uninstall` on the Mac, and remove the iPhone app.
 
-[Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Get help](SUPPORT.md)
+[Privacy](PRIVACY.md) · [Security](.github/SECURITY.md) · [Get help](.github/SUPPORT.md)
 
 ## Credits and license
 

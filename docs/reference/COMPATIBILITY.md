@@ -1,6 +1,6 @@
 # Protocol compatibility
 
-The following technical reference describes the versioning model inherited from MeowDisplay. See the [wire protocol](PROTOCOL.md), [security model](SECURITY.md) and [Moonlid requirements](README.md#install-with-your-coding-agent).
+The following technical reference describes the versioning model inherited from MeowDisplay. See the [wire protocol](PROTOCOL.md), [security model](../../.github/SECURITY.md) and [Moonlid requirements](../../README.md#install-with-your-coding-agent).
 
 ## 1. The problem
 

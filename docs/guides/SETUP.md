@@ -1,6 +1,6 @@
 # Connections and permissions
 
-For installation and signing, see the [Moonlid README](README.md#install-with-your-coding-agent).
+For installation and signing, see the [Moonlid README](../../README.md#install-with-your-coding-agent).
 The connection reference below describes the underlying MeowDisplay transport. Some names and features vary by receiver.
 
 ## Required permissions
@@ -22,7 +22,7 @@ reopen the app.
 On first connection between a Mac and a device, both sides display a short
 authentication code (SAS). Confirm it matches on both ends before accepting
 — this is what pins the encrypted session to that specific peer going
-forward. See [PROTOCOL.md](PROTOCOL.md) for the underlying handshake.
+forward. See [PROTOCOL.md](../reference/PROTOCOL.md) for the underlying handshake.
 
 ## USB setup (iPhone and iPad)
 
@@ -48,7 +48,7 @@ sign in to [Tailscale](https://tailscale.com) on both the Mac and the
 receiving device, then add the Mac's Tailscale address as a remote endpoint
 in the app's connection/endpoint settings. The endpoint address is only a
 routing hint — the same pairing-derived encrypted session still authenticates
-the connection; see [Security](SECURITY.md).
+the connection; see [Security](../../.github/SECURITY.md).
 
 ### On Android
 
@@ -168,7 +168,7 @@ control the Mac. This requires Accessibility permission, the Mac's
 **Allow Input** master switch, and permission for the current session.
 Connecting alone never grants control: use **Request Control** in receiver
 Settings. **Always Allow Requests** skips the Mac prompt but still requires
-that request each session. See [Allow Input & control requests](README.md#getting-started).
+that request each session. See [Allow Input & control requests](../../README.md#getting-started).
 
 Receivers can still view the Mac with input off. The main Mac app's receiver
 role and the separate Mac Receiver use the same request: once the sending Mac allows it, the receiving Mac's own

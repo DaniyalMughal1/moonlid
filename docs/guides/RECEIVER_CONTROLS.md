@@ -9,7 +9,7 @@ Sources include `iOS/ReceiverSettings.swift`, `Shared/ControlProfile.swift`
 `AndroidReceiver/app/.../receiver/ReceiverSettings.kt`,
 `AndroidReceiver/core/.../controls/*`; `MacReceiver/*`. Both mobile apps persist
 the same `ReceiverControlPreferences` blob (schema 21). Names follow
-[TERMINOLOGY.md](TERMINOLOGY.md); labels quoted below are what the
+[TERMINOLOGY.md](../reference/TERMINOLOGY.md); labels quoted below are what the
 apps show today.
 
 **Yes** works · **Partial** works with the gap noted · **No** not built ·
@@ -420,4 +420,4 @@ key down.
 - Settings are spread over twelve pages; Android has eight. Window Switcher is under Controls on iOS but Display on Android; Haptics under General on iOS but Input on Android; Auto-Reconnect under General on iOS but Session on Android.
 
 **All receivers**
-- Names for the same setting now match across apps ([TERMINOLOGY.md](TERMINOLOGY.md)). The one deliberate difference is Avoid Notch on iPhone and Avoid Cutouts on Android.
+- Names for the same setting now match across apps ([TERMINOLOGY.md](../reference/TERMINOLOGY.md)). The one deliberate difference is Avoid Notch on iPhone and Avoid Cutouts on Android.

@@ -1,7 +1,7 @@
 # Getting help
 
 Moonlid is a personal alpha. Start with the README's
-[Recovery](README.md#recovery) section and [SKYDIVE_SETUP.md](SKYDIVE_SETUP.md)
+[Recovery](../README.md#recovery) section and [SKYDIVE_SETUP.md](../docs/guides/SKYDIVE_SETUP.md)
 (setup, recovery and troubleshooting).
 
 | You have… | Go to |

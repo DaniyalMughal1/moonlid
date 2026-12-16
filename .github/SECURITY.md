@@ -12,9 +12,9 @@ description of that model, so it uses MeowDisplay's name.
 How MeowDisplay actually secures a connection, and what it stores. This
 describes the current implementation (`Shared/TLSConfigurator.swift`,
 `Shared/TrustStore.swift`, `Shared/Pairing.swift`,
-`Shared/PairingSession.swift`) — see [PROTOCOL.md](PROTOCOL.md) for the wire
-handshake, [Privacy](PRIVACY.md) for a summary, and
-[ARCHITECTURE.md](ARCHITECTURE.md) for where these pieces sit in the app.
+`Shared/PairingSession.swift`) — see [PROTOCOL.md](../docs/reference/PROTOCOL.md) for the wire
+handshake, [Privacy](../PRIVACY.md) for a summary, and
+[ARCHITECTURE.md](../docs/reference/ARCHITECTURE.md) for where these pieces sit in the app.
 
 ## Transport encryption
 
@@ -79,7 +79,7 @@ confirm it matches on both ends before the pairing is accepted. This is what
 binds a specific device's public key to your trust store — an attacker
 who can intercept traffic but doesn't also control what you see on both
 screens cannot pass this check unnoticed. See
-[PROTOCOL.md](PROTOCOL.md) for the exact handshake this derives from.
+[PROTOCOL.md](../docs/reference/PROTOCOL.md) for the exact handshake this derives from.
 
 ## What's stored, and where
 
@@ -88,7 +88,7 @@ screens cannot pass this check unnoticed. See
   the data-protection keychain under a `WireCrypto.*` namespace
   (`TrustStore.swift`). This is local, per-device storage — not synced to
   iCloud or any MeowDisplay-hosted service.
-- Forgetting a device (see [SETUP.md](SETUP.md#forgetting-and-re-pairing-a-device))
+- Forgetting a device (see [SETUP.md](../docs/guides/SETUP.md#forgetting-and-re-pairing-a-device))
   removes its pin from the Keychain; the next connection attempt requires
   pairing again.
 - No account, email, or personal identifier is required or collected to use

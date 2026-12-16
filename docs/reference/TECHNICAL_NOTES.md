@@ -2,7 +2,7 @@
 
 Technical background on virtual displays, capture permissions, sleep, and remote wake.
 
-For the product-level overview, see [README.md](README.md). For the wire
+For the product-level overview, see [README.md](../../README.md). For the wire
 protocol, see [PROTOCOL.md](PROTOCOL.md).
 
 ## macOS capture and display architecture

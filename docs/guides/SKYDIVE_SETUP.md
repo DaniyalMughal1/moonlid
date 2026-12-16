@@ -1,6 +1,6 @@
 # Moonlid setup and recovery
 
-Start with the [installation instructions](README.md#install-with-your-coding-agent). This guide covers optional components, agent selection, and recovery.
+Start with the [installation instructions](../../README.md#install-with-your-coding-agent). This guide covers optional components, agent selection, and recovery.
 
 ## 1. Requirements
 

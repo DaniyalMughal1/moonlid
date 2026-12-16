@@ -5,7 +5,7 @@ data flows, and where to start reading for a given change. It is an
 orientation guide, not a specification. The wire format lives in
 [PROTOCOL.md](PROTOCOL.md), versioning rules in
 [COMPATIBILITY.md](COMPATIBILITY.md), the security model in
-[SECURITY.md](SECURITY.md), and platform background (virtual displays, sleep
+[SECURITY.md](../../.github/SECURITY.md), and platform background (virtual displays, sleep
 and wake) in [TECHNICAL_NOTES.md](TECHNICAL_NOTES.md).
 
 ## System overview
@@ -61,7 +61,7 @@ maintained in [MeowDisplayWebsite](https://github.com/raiseCatError/MeowDisplayW
 not in this repository.
 
 Android's Kotlin/Compose app is built separately from the Xcode targets;
-see [AndroidReceiver/README.md](AndroidReceiver/README.md).
+see [AndroidReceiver/README.md](../../AndroidReceiver/README.md).
 
 ## Application roles
 
@@ -75,7 +75,7 @@ see [AndroidReceiver/README.md](AndroidReceiver/README.md).
 | Capture (ScreenCaptureKit) and its lifecycle/recovery | `Mac/MacSender.swift`, `Mac/CaptureLifecycle.swift`, `Mac/CaptureOwnership.swift`, `Mac/MacSenderPipelineState.swift` |
 | Virtual display for Extend (private `CGVirtualDisplay` SPI, isolated here) | `Mac/VirtualDisplay.swift`, `Mac/DisplayArrangement.swift` |
 | Mirror source selection | `Mac/MirrorDisplaySelection.swift` |
-| Per-device Mirror/Extend, live virtual displays ([MULTI_DEVICE.md](MULTI_DEVICE.md)) | `Mac/DisplayModeAssignment.swift` |
+| Per-device Mirror/Extend, live virtual displays ([MULTI_DEVICE.md](../guides/MULTI_DEVICE.md)) | `Mac/DisplayModeAssignment.swift` |
 | Video encode (VideoToolbox) | `Mac/MacSenderVideoEncoder.swift` |
 | System audio capture + AAC encode | `Mac/AudioCaptureEncoder.swift` |
 | Input injection and targeting | `Mac/InputInjector.swift`, `Mac/InputRouting.swift`, `Mac/SystemGestureInvoker.swift` |
@@ -128,7 +128,7 @@ like an iPad does.
 Once the sending Mac grants the session control, the receiving Mac's own
 keyboard and trackpad drive it while the video window is in front
 (`MacReceiver/ReceiverInputForwarding.swift`, `ReceiverInputController.swift`;
-see [RECEIVER_INPUT.md](RECEIVER_INPUT.md)). Input is never captured globally,
+see [RECEIVER_INPUT.md](../guides/RECEIVER_INPUT.md)). Input is never captured globally,
 and it uses the same `pointer`/`scroll`/`keyboard` messages and per-session
 grant as the iPhone and iPad.
 
@@ -176,7 +176,7 @@ framed media over the active route ───────────────
   pipeline, and `DisplayModeCoordinator` decides each one's mode and Mirror
   source and which single session a change rebuilds. The Mac-wide settings
   are defaults for devices without their own choice. See
-  [MULTI_DEVICE.md](MULTI_DEVICE.md).
+  [MULTI_DEVICE.md](../guides/MULTI_DEVICE.md).
 
 ## Input pipeline
 
@@ -246,7 +246,7 @@ covers it.
   `PairingSession.swift`; Remote Access pairing in `RemotePairing.swift`).
 - Remote input additionally requires per-receiver consent on the Mac.
 
-Details and threat-model limits: [SECURITY.md](SECURITY.md). Handshake:
+Details and threat-model limits: [SECURITY.md](../../.github/SECURITY.md). Handshake:
 [PROTOCOL.md](PROTOCOL.md).
 
 ## Session invitations
@@ -324,7 +324,7 @@ Sender's per-session Allow Input consent turns it on.
   Mac's network to wake it and then connects. It depends on supported
   hardware, Wake for Network Access and network conditions, and targets a
   logged-in Mac that has gone to sleep; it is not a general "wake from
-  anywhere" feature. See [Connecting and reconnecting](SETUP.md#connecting-and-reconnecting).
+  anywhere" feature. See [Connecting and reconnecting](../guides/SETUP.md#connecting-and-reconnecting).
 
 ### Route vs network protocol (TCP / QUIC)
 
@@ -414,22 +414,22 @@ hints and an in-memory cooldown. USB never uses QUIC.
 | Pairing, trust, TLS | `Shared/Pairing.swift`, `Shared/PairingSession.swift`, `Shared/TrustStore.swift`, `Shared/TLSConfigurator.swift` |
 | Remote Access / Wake & Connect | `Shared/RemoteEndpointStore.swift`, `Shared/WakeConnectCoordinator.swift`, `Mac/RemoteAccessSettingsView.swift`, `iOS/RemoteAccessSettingsView.swift` |
 | Mac Receiver | `MacReceiver/MacReceiver.swift` |
-| Localization | `*/Localizable.xcstrings`, [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Localization | `*/Localizable.xcstrings`, [CONTRIBUTING.md](../../.github/CONTRIBUTING.md) |
 | Targets / build settings | `project.yml` |
 | Tests | `MacTests/` (named `<Subject>Tests.swift`), `.github/workflows/tests.yml` |
 
 ## Related documents
 
-- [README.md](README.md) — features and getting started
-- [SETUP.md](SETUP.md) — connections and permissions
-- [CONTRIBUTING.md](CONTRIBUTING.md) — how to contribute
+- [README.md](../../README.md) — features and getting started
+- [SETUP.md](../guides/SETUP.md) — connections and permissions
+- [CONTRIBUTING.md](../../.github/CONTRIBUTING.md) — how to contribute
 - [PROTOCOL.md](PROTOCOL.md) / [COMPATIBILITY.md](COMPATIBILITY.md) — wire protocol and versioning
-- [SECURITY.md](SECURITY.md) — security model and vulnerability reporting
-- [SUPPORT.md](SUPPORT.md) — where to get help
+- [SECURITY.md](../../.github/SECURITY.md) — security model and vulnerability reporting
+- [SUPPORT.md](../../.github/SUPPORT.md) — where to get help
 - [TECHNICAL_NOTES.md](TECHNICAL_NOTES.md) — platform constraints behind the design
-- [MULTI_DEVICE.md](MULTI_DEVICE.md) — per-device Mirror/Extend (maintainer reports multi-device functionality physically verified)
-- [RECEIVER_INPUT.md](RECEIVER_INPUT.md) — Mac Receiver keyboard and trackpad input, with two-Mac physical verification still outstanding (#12)
-- [WINDOW_MODE.md](WINDOW_MODE.md) — Window mode: tiles, switching, how the sender builds it
-- [RECEIVER_CONTROLS.md](RECEIVER_CONTROLS.md) — what each receiver can do, and where its settings live
+- [MULTI_DEVICE.md](../guides/MULTI_DEVICE.md) — per-device Mirror/Extend (maintainer reports multi-device functionality physically verified)
+- [RECEIVER_INPUT.md](../guides/RECEIVER_INPUT.md) — Mac Receiver keyboard and trackpad input, with two-Mac physical verification still outstanding (#12)
+- [WINDOW_MODE.md](../guides/WINDOW_MODE.md) — Window mode: tiles, switching, how the sender builds it
+- [RECEIVER_CONTROLS.md](../guides/RECEIVER_CONTROLS.md) — what each receiver can do, and where its settings live
 - [TERMINOLOGY.md](TERMINOLOGY.md) — names and copy rules for the apps and docs
-- [AndroidReceiver/README.md](AndroidReceiver/README.md) — Android build, architecture and tests
+- [AndroidReceiver/README.md](../../AndroidReceiver/README.md) — Android build, architecture and tests
