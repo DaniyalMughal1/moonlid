@@ -25,6 +25,9 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
     private let session = AVCaptureSession()
     private var synchronizer: AVCaptureDataOutputSynchronizer?
     private var calibration = DeskCalibration()
+    private var projection: DeskProjection?
+    private var fieldOfView: Double = 0
+    private var invertedHand = false
     private let stream = AsyncThrowingStream<DeskFrame, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
     func start(lens: Lens, orientation: UIInterfaceOrientation) -> AsyncThrowingStream<DeskFrame, Error> {
@@ -91,6 +94,7 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
         try device.lockForConfiguration()
         device.activeFormat = format
         device.activeDepthDataFormat = depthFormat
+        fieldOfView = Double(format.videoFieldOfView) * .pi / 180
         device.unlockForConfiguration()
 
         video.alwaysDiscardsLateVideoFrames = true
@@ -126,6 +130,28 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
         synchronizer = sync
     }
 
+    private func projection(for data: AVDepthData, width: Int, height: Int) -> DeskProjection {
+        if let projection { return projection }
+        if let camera = data.cameraCalibrationData {
+            let size = camera.intrinsicMatrixReferenceDimensions
+            let k = camera.intrinsicMatrix.columns
+            if size.width > 0, size.height > 0, k.0.x > 0, k.1.y > 0,
+               abs((size.width / size.height) / (Double(width) / Double(height)) - 1) < 0.02 {
+                let table = camera.inverseLensDistortionLookupTable?.withUnsafeBytes {
+                    Array($0.bindMemory(to: Float.self))
+                }
+                return DeskProjection(size: size, focal: CGPoint(x: CGFloat(k.0.x), y: CGFloat(k.1.y)),
+                                      principal: CGPoint(x: CGFloat(k.2.x), y: CGFloat(k.2.y)),
+                                      distortionCenter: camera.lensDistortionCenter, rectification: table ?? [])
+            }
+        }
+        // Some devices omit calibration or return landscape intrinsics
+        // with portrait depth. The format FOV spans the long sensor axis.
+        let f = Double(max(width, height)) / (2 * tan(fieldOfView / 2))
+        return DeskProjection(size: CGSize(width: width, height: height), focal: CGPoint(x: f, y: f),
+                              principal: CGPoint(x: Double(width) / 2, y: Double(height) / 2))
+    }
+
     func dataOutputSynchronizer(_ synchronizer: AVCaptureDataOutputSynchronizer,
                                 didOutput collection: AVCaptureSynchronizedDataCollection) {
         autoreleasepool {
@@ -133,10 +159,25 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
                   let map = collection.synchronizedData(for: depth) as? AVCaptureSynchronizedDepthData,
                   !rgb.sampleBufferWasDropped, !map.depthDataWasDropped,
                   let pixels = CMSampleBufferGetImageBuffer(rgb.sampleBuffer) else { return }
-            let handler = VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up)
-            do { try handler.perform([request]) } catch { return }
-            let hand = request.results?.first
-            let tips = [tip(hand, .indexTip, .indexDIP), tip(hand, .middleTip, .middleDIP)]
+            // Across the desk the fingers can point down in the preview.
+            // Remember the working orientation and retry the opposite one
+            // only when Vision loses both tips during hand tracking.
+            func detect(inverted: Bool) throws -> (present: Bool, pads: [[CGPoint]]) {
+                let handler = VNImageRequestHandler(cvPixelBuffer: pixels, orientation: inverted ? .down : .up)
+                try handler.perform([request])
+                let hand = request.results?.first
+                let pads = [pad(hand, .indexTip, .indexDIP), pad(hand, .middleTip, .middleDIP)]
+                guard inverted else { return (hand != nil, pads) }
+                return (hand != nil, pads.map { $0.map { CGPoint(x: 1 - $0.x, y: 1 - $0.y) } })
+            }
+            guard var detection = try? detect(inverted: invertedHand) else { return }
+            if calibration.step != .desk, detection.pads.allSatisfy(\.isEmpty),
+               let other = try? detect(inverted: !invertedHand), !other.pads.allSatisfy(\.isEmpty) {
+                invertedHand.toggle()
+                detection = other
+            }
+            let pads = detection.pads
+            let tips = pads.map { $0.isEmpty ? nil : $0[$0.count / 2] }
             let time = CMTimeGetSeconds(rgb.sampleBuffer.presentationTimeStamp)
             let buffer = map.depthData.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
             guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
@@ -160,13 +201,23 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
                 samples.sort()
                 return Double(samples[samples.count / 2]) * 1000
             }
+            let geometry = projection(for: map.depthData, width: width, height: height)
+            projection = geometry
             let grid = DeskSurface.grid.map { depthMM($0) ?? .nan }
-            let readings = tips.map { point -> Double? in
-                guard let point, let desk = calibration.surface?.depth(at: point),
-                      let finger = depthMM(point) else { return nil }
-                return desk - finger
+            let readings = pads.map { pad -> Double? in
+                guard let surface = calibration.surface, !pad.isEmpty,
+                      DeskSurface.zone.contains(pad[pad.count / 2]) else { return nil }
+                // Oblique views often put the outermost tip on the desk
+                // silhouette. Compare heights along the visible finger pad.
+                let heights = pad.compactMap { point -> Double? in
+                    guard let z = depthMM(point) else { return nil }
+                    return surface.clearance(at: point, depth: z)
+                }.sorted()
+                guard heights.count >= 2 else { return nil }
+                return heights[heights.count / 2]
             }
-            calibration.process(grid: grid, handPresent: hand != nil, readings: readings, time: time)
+            calibration.process(grid: grid, projection: geometry, handPresent: detection.present,
+                                readings: readings, time: time)
             let source = CIImage(cvPixelBuffer: pixels)
             guard let image = context.createCGImage(source, from: source.extent) else { return }
             stream.continuation.yield(DeskFrame(image: image, tips: tips, calibration: calibration,
@@ -174,11 +225,12 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
         }
     }
 
-    private func tip(_ hand: VNHumanHandPoseObservation?, _ tip: VNHumanHandPoseObservation.JointName,
-                     _ joint: VNHumanHandPoseObservation.JointName) -> CGPoint? {
+    private func pad(_ hand: VNHumanHandPoseObservation?, _ tip: VNHumanHandPoseObservation.JointName,
+                     _ joint: VNHumanHandPoseObservation.JointName) -> [CGPoint] {
         guard let hand, let p = try? hand.recognizedPoint(tip), p.confidence >= 0.5,
-              let q = try? hand.recognizedPoint(joint), q.confidence >= 0.4 else { return nil }
-        // Sample slightly inwards from the silhouette, toward the first joint.
-        return CGPoint(x: p.x * 0.8 + q.x * 0.2, y: 1 - (p.y * 0.8 + q.y * 0.2))
+              let q = try? hand.recognizedPoint(joint), q.confidence >= 0.4 else { return [] }
+        return [CGFloat(0.12), 0.25, 0.38].map { t in
+            CGPoint(x: p.x + t * (q.x - p.x), y: 1 - (p.y + t * (q.y - p.y)))
+        }
     }
 }

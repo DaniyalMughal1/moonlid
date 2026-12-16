@@ -69,7 +69,7 @@ struct DeskContactView: View {
         VStack(alignment: .leading, spacing: 18) {
             Label("Test desk contact", systemImage: "hand.point.down")
                 .font(.title3.bold())
-            Text("Prop your phone securely above a flat, matte desk. Angle the camera down so it can see your whole hand. Keep the phone still during the test.")
+            Text("Set your phone on a stand at the far side of the desk. Tilt it about 45° so the selected camera looks down toward your fingertips. Raise the stand if the camera is too close to see your whole hand.")
             Text("Measure the empty desk, then rest and lift your index and middle fingers. Use your other hand for the controls.")
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
@@ -127,6 +127,11 @@ struct DeskContactView: View {
     private func controls(_ frame: DeskFrame) -> some View {
         let lab = frame.calibration
         return VStack(alignment: .leading, spacing: 10) {
+            if let surface = lab.surface {
+                Label("Phone tilt ≈ \(Int(surface.tiltDegrees.rounded()))° · Lens height ≈ \(Int((surface.cameraHeight / 10).rounded())) cm",
+                      systemImage: "angle")
+                    .font(.footnote).monospacedDigit()
+            }
             if lab.step == .test {
                 ForEach(lab.fingers.indices, id: \.self) { i in
                     let finger = lab.fingers[i]
@@ -141,13 +146,13 @@ struct DeskContactView: View {
                         Text("\(finger.count) hits").monospacedDigit()
                     }
                     if let delta = finger.difference {
-                        Text("Depth change \(Int(delta.rounded())) mm · Calibrated lift \(Int(finger.separation.rounded())) mm")
+                        Text("Lift \(Int(delta.rounded())) mm · Calibrated lift \(Int(finger.separation.rounded())) mm")
                             .monospacedDigit().font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("Keep this fingertip visible inside the box.").font(.caption)
                     }
                 }
-                Text("Hover, then tap 10 times. Each hit is a detected hover-to-touch transition. Depth change is relative to rest along the camera axis.")
+                Text("Slide toward the phone and back, then hover and tap. Lift is measured from your resting pose perpendicular to the desk.")
                     .font(.footnote).foregroundStyle(.secondary)
                 HStack {
                     Button("Clear Hits") { camera?.perform(.clearCounts) }
@@ -162,10 +167,10 @@ struct DeskContactView: View {
                 switch step {
                 case .desk:
                     Text("1 of 3 · Empty desk").font(.headline)
-                    Text("Fill the dashed box with the desk. Move your hand out of view.")
+                    Text("Aim down at about 45°. Fill the dashed box with the desk and move your hand out of view.")
                 case .rest:
                     Text("2 of 3 · Touch").font(.headline)
-                    Text("Rest both fingertips inside the box, slightly apart. Keep both markers visible.")
+                    Text("Rest both fingertips near the center, slightly apart. If they overlap, turn your hand slightly sideways.")
                 case .hover:
                     Text("3 of 3 · Hover").font(.headline)
                     Text("Raise both fingers about 1–2 cm. Keep the same hand angle and hold still.")
@@ -183,8 +188,6 @@ struct DeskContactView: View {
                 }
                 if lab.collecting {
                     ProgressView(value: lab.progress)
-                } else if let surface = lab.surface {
-                    Text("Desk distance ≈ \(Int(surface.distance)) mm").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -194,7 +197,7 @@ struct DeskContactView: View {
     private func message(_ problem: DeskCalibration.Problem) -> String {
         switch problem {
         case .handInFrame: String(localized: "Hand in view. Clear the frame and retry.")
-        case .unstableDesk: String(localized: "Depth was unstable. Try a closer, more overhead angle on a matte desk.")
+        case .unstableDesk: String(localized: "Couldn’t fit a flat desk. Keep the stand still and aim the box at a clear matte area. Raise the lens if it’s too close.")
         case .missingTips: String(localized: "Lost a fingertip. Separate your fingers and retry.")
         case .unclearContact: String(localized: "Couldn’t distinguish touch from hover. Repeat both poses with a clearer lift.")
         case .moved: String(localized: "Desk depth changed. Measure the empty desk again.")

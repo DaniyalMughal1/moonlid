@@ -60,11 +60,11 @@ A free Xcode Personal Team works. Run `scripts/install.sh --iphone` from the sam
 
 On the iPhone, open **Settings & Help → Input → Camera Trackpad Test**. Choose front TrueDepth or rear LiDAR on supported devices. This local test works without pairing, saves no images and sends no pointer actions.
 
-1. Secure the phone above a flat, matte desk, angle the camera down and tap **Start Camera**. Keep the whole hand in view when testing.
-2. Tap **Measure** with the desk clear. Then measure your index and middle fingertips resting slightly apart inside the box. Finally, measure both hovering 1–2 cm above the same spot. Keep the phone and hand angle steady.
-3. Clear the counters. Hover for ten seconds, then tap ten times with one finger while keeping the other raised. Repeat with the other finger, then both together. Compare the hits with the expected counts and note any flickering or **Unknown** readings.
+1. Place the phone on a stand across from your hand. Tilt the phone about 45° to the desk with the selected lens facing down toward your fingertips. Raise the stand until the whole hand fits in view and tap **Start Camera**.
+2. Tap **Measure** with the desk clear. Check the estimated tilt and lens height. Then measure your index and middle fingertips resting slightly apart inside the box. Finally, measure both hovering 1–2 cm above the same spot. Keep the phone and hand angle steady.
+3. Slide both fingers toward the phone and back. Look for a steady **Touch** with lift near zero. Clear the counters. Hover for ten seconds, then tap ten times with one finger while keeping the other raised. Repeat with the other finger, then both together. Compare the hits with the expected counts and note any flickering or **Unknown** readings.
 
-Each hit requires a visible change from hover to touch. The millimetres show depth change along the camera axis relative to your resting pose. They only approximate fingertip lift. Recalibrate if you move the phone. Switching cameras or stopping clears the test.
+Each hit requires a visible change from hover to touch. Lift estimates the change in fingertip height perpendicular to the calibrated desk, relative to your resting pose. The camera sees the surface of your finger, so changing its angle can affect the reading. Recalibrate if you move the phone. Switching cameras or stopping clears the test.
 
 ## Voice
 
