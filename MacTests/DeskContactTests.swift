@@ -43,6 +43,44 @@ final class DeskContactTests: XCTestCase {
         }
     }
 
+    func testBottomEdgeOnDeskWithNearDepthMissing() throws {
+        // Lens 145 mm along the phone from the bottom edge, at 45°.
+        // Simulate a sensor that returns no depth closer than 200 mm.
+        let height = 145 / sqrt(2.0)
+        func depth(_ p: CGPoint, lift: Double = 0) -> Double {
+            let z = (height - lift) * sqrt(2) / (1 + (p.y * 1280 - 640) / 950)
+            return z >= 200 && p.x >= 0.2 ? z : .nan
+        }
+        let desk = DeskSurface.grid.map { depth($0) }
+        let surface = try XCTUnwrap(DeskSurface(frames: [desk], projection: projection))
+        XCTAssertEqual(surface.cameraHeight, height, accuracy: 0.01)
+        XCTAssertEqual(surface.tiltDegrees, 45, accuracy: 0.01)
+        XCTAssertTrue(surface.matches(desk))
+        XCTAssertLessThan(surface.area.maxY, 0.3)
+        XCTAssertGreaterThanOrEqual(surface.area.minX, 0.2)
+        XCTAssertNil(surface.clearance(at: CGPoint(x: 0.5, y: 0.5), depth: 145))
+        var finger = try XCTUnwrap(DeskFinger(rest: [10], hover: [25]))
+        var time = 0.0
+        for lift in [25.0, 10, 25] {
+            for y in [0.08, 0.11, 0.14] {
+                let p = CGPoint(x: 0.5, y: y)
+                let clearance = try XCTUnwrap(surface.clearance(at: p, depth: depth(p, lift: lift)))
+                XCTAssertEqual(clearance, lift, accuracy: 0.01)
+                time += 0.04
+                finger.update(clearance: clearance, time: time)
+            }
+            XCTAssertEqual(finger.state, lift == 10 ? .touching : .hover)
+        }
+        XCTAssertEqual(finger.count, 1)
+    }
+
+    func testRejectsDisconnectedStrips() {
+        let fragmented = DeskSurface.grid.map { p in
+            p.y < 0.12 || p.y > 0.88 ? 250.0 : .nan
+        }
+        XCTAssertNil(DeskSurface(frames: [fragmented], projection: projection))
+    }
+
     func testObliqueDeskWithNoiseHolesAndDistantBackground() throws {
         func depth(_ p: CGPoint) -> Double {
             300 * sqrt(2) / (1 + (p.y * 1280 - 640) / 950)
@@ -140,6 +178,18 @@ final class DeskContactTests: XCTestCase {
         XCTAssertEqual(lab.fingers.map(\.state), [.touching, .hover])
         frames([nil,15])
         XCTAssertEqual(lab.fingers.map(\.state), [.unknown, .touching])
+        XCTAssertEqual(lab.fingers.map(\.count), [1,1])
+        frames([30,32])
+        for _ in 0..<8 {
+            time += 0.04
+            lab.process(grid: flat.map { _ in .nan }, projection: projection,
+                        handPresent: true, readings: [10,14], time: time)
+        }
+        XCTAssertEqual(lab.problem, .obscured)
+        XCTAssertEqual(lab.step, .test)
+        XCTAssertEqual(lab.fingers.map(\.state), [.unknown, .unknown])
+        frames([10,14])
+        XCTAssertNil(lab.problem)
         XCTAssertEqual(lab.fingers.map(\.count), [1,1])
         lab.resetCounts()
         XCTAssertEqual(lab.fingers.map(\.count), [0,0])

@@ -69,7 +69,8 @@ struct DeskContactView: View {
         VStack(alignment: .leading, spacing: 18) {
             Label("Test desk contact", systemImage: "hand.point.down")
                 .font(.title3.bold())
-            Text("Set your phone on a stand at the far side of the desk. Tilt it about 45° so the selected camera looks down toward your fingertips. Raise the stand if the camera is too close to see your whole hand.")
+            setupDiagram
+            Text("Rest the bottom edge of the phone directly on the desk in portrait. Lean the top toward your fingers at about 45°, with the selected camera facing down. Brace the phone so it stays still.")
             Text("Measure the empty desk, then rest and lift your index and middle fingers. Use your other hand for the controls.")
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
@@ -84,6 +85,40 @@ struct DeskContactView: View {
         .frame(maxWidth: 530, alignment: .leading)
     }
 
+    private var setupDiagram: some View {
+        Canvas { context, size in
+            context.translateBy(x: size.width / 2 - 140, y: 0)
+            let foot = CGPoint(x: 236, y: 100)
+            let lens = CGPoint(x: 150, y: 14)
+            let pad = CGPoint(x: 64, y: 100)
+            var desk = Path()
+            desk.move(to: CGPoint(x: 6, y: 101))
+            desk.addLine(to: CGPoint(x: 274, y: 101))
+            context.stroke(desk, with: .color(.secondary), lineWidth: 2)
+            var phone = Path()
+            phone.move(to: lens)
+            phone.addLine(to: foot)
+            phone.addLine(to: CGPoint(x: 243, y: 93))
+            phone.addLine(to: CGPoint(x: 157, y: 7))
+            phone.closeSubpath()
+            context.fill(phone, with: .color(.primary))
+            var ray = Path()
+            ray.move(to: lens)
+            ray.addLine(to: pad)
+            context.stroke(ray, with: .color(.accentColor), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
+            context.fill(Path(ellipseIn: CGRect(x: 148, y: 9, width: 8, height: 8)), with: .color(.accentColor))
+            context.fill(Path(roundedRect: CGRect(x: 32, y: 97, width: 64, height: 5), cornerRadius: 2),
+                         with: .color(.accentColor))
+            var angle = Path()
+            angle.addArc(center: foot, radius: 32, startAngle: .degrees(180), endAngle: .degrees(225), clockwise: false)
+            context.stroke(angle, with: .color(.secondary))
+            context.draw(Text("45°").font(.callout.bold()), at: CGPoint(x: 185, y: 79))
+            context.draw(Text("Fingers").font(.caption), at: CGPoint(x: 48, y: 82))
+        }
+        .frame(height: 110)
+        .accessibilityHidden(true)
+    }
+
     private func preview(_ frame: DeskFrame) -> some View {
         Image(decorative: frame.image, scale: 1)
             .resizable()
@@ -91,12 +126,12 @@ struct DeskContactView: View {
             .scaleEffect(x: lens == .front ? -1 : 1, y: 1)
             .overlay {
                 GeometryReader { geo in
-                    let zone = DeskSurface.zone
+                    let zone = frame.calibration.surface?.area ?? DeskSurface.zone
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(.white, style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
                         .shadow(radius: 2)
                         .frame(width: zone.width * geo.size.width, height: zone.height * geo.size.height)
-                        .position(x: zone.midX * geo.size.width, y: zone.midY * geo.size.height)
+                        .position(x: (lens == .front ? 1 - zone.midX : zone.midX) * geo.size.width, y: zone.midY * geo.size.height)
                     ForEach(frame.tips.indices, id: \.self) { i in
                         if let p = frame.tips[i] {
                             let state = frame.calibration.fingers.isEmpty ? DeskFinger.State.unknown : frame.calibration.fingers[i].state
@@ -132,6 +167,9 @@ struct DeskContactView: View {
                       systemImage: "angle")
                     .font(.footnote).monospacedDigit()
             }
+            if let problem = lab.problem {
+                Text(message(problem)).font(.footnote).foregroundStyle(.orange)
+            }
             if lab.step == .test {
                 ForEach(lab.fingers.indices, id: \.self) { i in
                     let finger = lab.fingers[i]
@@ -161,16 +199,13 @@ struct DeskContactView: View {
                 }
             } else {
                 let step = lab.step
-                if let problem = lab.problem {
-                    Text(message(problem)).font(.footnote).foregroundStyle(.orange)
-                }
                 switch step {
                 case .desk:
                     Text("1 of 3 · Empty desk").font(.headline)
-                    Text("Aim down at about 45°. Fill the dashed box with the desk and move your hand out of view.")
+                    Text("Rest the bottom edge on the desk. Lean the phone at about 45°. Move your hand out of view. Measure to find the usable area.")
                 case .rest:
                     Text("2 of 3 · Touch").font(.headline)
-                    Text("Rest both fingertips near the center, slightly apart. If they overlap, turn your hand slightly sideways.")
+                    Text("Rest both fingertips slightly apart inside the new dashed box. Move your hand farther from the phone if needed.")
                 case .hover:
                     Text("3 of 3 · Hover").font(.headline)
                     Text("Raise both fingers about 1–2 cm. Keep the same hand angle and hold still.")
@@ -179,8 +214,8 @@ struct DeskContactView: View {
                 HStack {
                     Button("Measure") { camera?.perform(.measure) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(lab.collecting || (step != .desk && !frame.tips.allSatisfy { point in
-                            point.map { DeskSurface.zone.contains($0) } ?? false
+                        .disabled(lab.collecting || lab.problem == .obscured || (step != .desk && !frame.tips.allSatisfy { point in
+                            point.flatMap { lab.surface?.area.contains($0) } ?? false
                         }))
                     if step != .desk {
                         Button("Start Over") { camera?.perform(.reset) }
@@ -197,7 +232,8 @@ struct DeskContactView: View {
     private func message(_ problem: DeskCalibration.Problem) -> String {
         switch problem {
         case .handInFrame: String(localized: "Hand in view. Clear the frame and retry.")
-        case .unstableDesk: String(localized: "Couldn’t fit a flat desk. Keep the stand still and aim the box at a clear matte area. Raise the lens if it’s too close.")
+        case .unstableDesk: String(localized: "Too little flat desk in range. Keep the base on the desk, tilt the phone a little more upright and retry on a clear, matte area.")
+        case .obscured: String(localized: "Move your hand aside so the camera can see the desk again.")
         case .missingTips: String(localized: "Lost a fingertip. Separate your fingers and retry.")
         case .unclearContact: String(localized: "Couldn’t distinguish touch from hover. Repeat both poses with a clearer lift.")
         case .moved: String(localized: "Desk depth changed. Measure the empty desk again.")

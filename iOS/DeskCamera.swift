@@ -206,7 +206,7 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
             let grid = DeskSurface.grid.map { depthMM($0) ?? .nan }
             let readings = pads.map { pad -> Double? in
                 guard let surface = calibration.surface, !pad.isEmpty,
-                      DeskSurface.zone.contains(pad[pad.count / 2]) else { return nil }
+                      surface.area.contains(pad[pad.count / 2]) else { return nil }
                 // Oblique views often put the outermost tip on the desk
                 // silhouette. Compare heights along the visible finger pad.
                 let heights = pad.compactMap { point -> Double? in
