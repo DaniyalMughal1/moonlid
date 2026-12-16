@@ -60,12 +60,14 @@ A free Xcode Personal Team works. Run `scripts/install.sh --iphone` from the sam
 
 On an iPhone with a front TrueDepth camera, open **Settings & Help → Input → Camera Trackpad Test**. This local test works without pairing, saves no images and sends no pointer actions.
 
-1. Rest the bottom edge of the phone on a level desk in portrait. Lean the top toward your fingers at about 45° and brace the phone. The screen should face down toward your hand. Tap **Start Camera**.
+1. Stand the phone upright on a level desk with the screen facing you. Tap **Start Camera**. Move your hand away from the base until the fingertips are visible in the preview. Try landscape to lower the lens. If the phone leans too far back, the entire desk may fall outside the view.
 2. Rest your palm on the desk with your index and middle fingers slightly apart. When both markers appear, tap **Record Touch** with your other hand. Hold still until the progress bar fills.
 3. Keep your palm down and lift just those two fingers 1–2 cm. Tap **Record Hover** and hold. If tracking is missing, move your hand a little farther away so the camera sees your fingertips and knuckles.
 4. Slide both resting fingers toward the phone and back. Look for a steady **Touch**. Clear the counters, hover for ten seconds, then tap ten times with one finger while keeping the other raised. Repeat with the other finger, then both together. Note missed or extra hits and any **Unknown** readings.
 
-Each finger gets a separate calibration. **Depth** estimates lift from rest in millimetres using fingertip depth and the phone’s tilt in portrait. **Pose estimate** uses fingertip motion relative to the knuckle when depth is unreliable during calibration. It reports a percentage of the calibrated lift. Changing your hand angle or lifting your entire hand can fool this estimate. Neither mode directly senses physical contact.
+The app chooses the widest vertical view available with TrueDepth for the current orientation. Green dots show where the live depth map detects a level surface. This guide is optional. You can record both poses even without a detected desk.
+
+Each finger gets a separate calibration. **Depth** estimates lift from rest in millimetres using fingertip depth and the phone’s tilt in portrait or landscape. When the desk is visible, the app uses its height to reject depth samples that landed on the desk. **Pose estimate** uses fingertip motion relative to the knuckle when depth is unreliable during calibration. It reports a percentage of the calibrated lift. Changing your hand angle or lifting your entire hand can fool this estimate. Neither mode directly senses physical contact.
 
 A hit requires a visible change from hover to touch. Losing the selected signal makes the reading unknown. Recalibrate if you move the phone or change your hand position. Stopping clears calibration.
 

@@ -48,6 +48,102 @@ final class DeskContactTests: XCTestCase {
         }
     }
 
+    func testWideCameraCoverageAndOrientation() {
+        let normal = DeskOrientation.portrait.coverage(degrees: 65, aspect: 16/9, zoom: 1)
+        let wide = DeskOrientation.portrait.coverage(degrees: 78, aspect: 4/3, zoom: 1)
+        let zoomed = DeskOrientation.portrait.coverage(degrees: 78, aspect: 4/3, zoom: 1.5)
+        let landscape = DeskOrientation.landscapeLeft.coverage(degrees: 78, aspect: 4/3, zoom: 1)
+        XCTAssertGreaterThan(wide.vertical, normal.vertical)
+        XCTAssertGreaterThan(normal.vertical, zoomed.vertical)
+        XCTAssertEqual(landscape.vertical, wide.horizontal)
+        XCTAssertEqual(landscape.horizontal, wide.vertical)
+        let upright = SIMD3<Double>(0,-1,0)
+        XCTAssertEqual(DeskOrientation.landscapeRight.orientedGravity(SIMD3(-1,0,0)), upright)
+        XCTAssertEqual(DeskOrientation.landscapeLeft.orientedGravity(SIMD3(1,0,0)), upright)
+        XCTAssertEqual(DeskOrientation.upsideDown.orientedGravity(SIMD3(0,1,0)), upright)
+    }
+
+    func testLiveMapOnUprightAndReclinedPhone() throws {
+        // Independent pinhole geometry. A positive lean points the screen
+        // above the horizon and pushes the visible surface down the image.
+        for degrees in [-15.0, 0, 12] {
+            let lean = degrees * .pi / 180
+            let gravity = SIMD3(0, -cos(lean), -sin(lean))
+            let height = 145 * cos(lean)
+            func depth(_ p: CGPoint, lift: Double) -> Double? {
+                let slope = (p.y * 1280 - 640) / 950
+                let down = slope * cos(lean) - sin(lean)
+                guard down > 0 else { return nil }
+                let z = (height - lift) / down
+                return (150...950).contains(z) ? z : nil
+            }
+            let hand = CGRect(x: 0.35, y: 0.4, width: 0.3, height: 0.6)
+            let desk = try XCTUnwrap(DeskMap(projection: projection, gravity: gravity, excluding: hand) { point in
+                XCTAssertFalse(hand.contains(point))
+                if point.x < 0.2 { return 600 } // Background
+                if point.x > 0.85 { return nil }
+                return depth(point, lift: 0).map { $0 + sin(point.x * 74) * 2 }
+            })
+            XCTAssertEqual(desk.height, -height, accuracy: 1)
+            XCTAssertFalse(desk.points.contains(where: hand.contains))
+            if degrees >= 0 { XCTAssertTrue(desk.points.allSatisfy { $0.y > 0.5 }) }
+            func reading(_ range: Double, lift: Double) throws -> DeskReading {
+                // Project an in-range physical fingertip. A fixed image
+                // row can fall inside the near blind spot as tilt changes.
+                let slope = ((height - lift) / range + sin(lean)) / cos(lean)
+                let y = (640 + 950 * slope) / 1280
+                XCTAssertTrue((0...1).contains(y))
+                let point = CGPoint(x: 0.5, y: y)
+                let z = try XCTUnwrap(depth(point, lift: lift))
+                let h = try XCTUnwrap(DeskReading.height(at: point, depth: z, projection: projection, gravity: gravity))
+                var result = DeskReading()
+                result.measure(heights: [desk.height, h, h], desk: desk)
+                XCTAssertEqual(try XCTUnwrap(result.height), lift - height, accuracy: 0.01)
+                return result
+            }
+            var finger = try XCTUnwrap(DeskFinger(rest: samples(try reading(420, lift: 12)),
+                                                  hover: samples(try reading(420, lift: 27))))
+            var time = 0.0
+            for lift in [27.0, 12, 27] {
+                for range in [350.0, 420, 500] {
+                    time += 0.04
+                    finger.update(try reading(range, lift: lift), time: time)
+                }
+                XCTAssertEqual(finger.state, lift == 12 ? .touching : .hover)
+            }
+            XCTAssertEqual(finger.count, 1)
+            if degrees == -15 {
+                XCTAssertNil(depth(CGPoint(x: 0.5, y: 0.93), lift: 27))
+                finger.update(DeskReading(surface: desk.height), time: time + 0.04)
+                XCTAssertEqual(finger.state, .unknown)
+                XCTAssertEqual(finger.count, 1)
+            }
+        }
+    }
+
+    func testDeskDepthRejectsWallAndBackgroundSpill() throws {
+        let gravity = SIMD3<Double>(0,-1,0)
+        XCTAssertNil(DeskMap(projection: projection, gravity: gravity, excluding: .null) { _ in 480 })
+        XCTAssertNil(DeskMap(projection: projection, gravity: gravity, excluding: .null) { _ in nil })
+        let desk = try XCTUnwrap(DeskMap(projection: projection, gravity: gravity, excluding: .null) { p in
+            p.y > 0.65 ? 145 * 950 / (p.y * 1280 - 640) : nil
+        })
+        var reading = DeskReading(pose: down.pose)
+        reading.measure(heights: [-145, -144, -132], desk: desk)
+        XCTAssertNil(reading.height)
+        XCTAssertEqual(reading.pose, down.pose)
+        reading.measure(heights: [-145, -132, -132], desk: desk)
+        XCTAssertEqual(reading.height, -132)
+        var finger = try XCTUnwrap(DeskFinger(rest: samples(reading),
+                                              hover: samples(DeskReading(height: -116, surface: -145))))
+        finger.update(DeskReading(height: -116), time: 0)
+        finger.update(DeskReading(height: -116), time: 0.04)
+        XCTAssertEqual(finger.state, .hover)
+        finger.update(DeskReading(height: -132, surface: -170), time: 0.08)
+        XCTAssertEqual(finger.state, .unknown)
+        XCTAssertEqual(finger.count, 0)
+    }
+
     func testInvalidDepthAndMotionAreIgnored() {
         let p = CGPoint(x: 0.5, y: 0.5)
         for depth in [Double.nan, .infinity, 0, 1600] {

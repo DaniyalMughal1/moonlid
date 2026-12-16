@@ -8,6 +8,8 @@ struct DeskFrame: Sendable {
     let image: CGImage
     let tips: [CGPoint?]
     let readings: [DeskReading]
+    let desk: DeskMap?
+    let verticalFOV: Int
     let calibration: DeskCalibration
     let timestamp: TimeInterval
 }
@@ -22,7 +24,8 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let request = VNDetectHumanHandPoseRequest()
     private let motion = CMMotionManager()
-    private var portrait = false
+    private var axes = DeskOrientation.portrait
+    private var verticalFOV = 0
     private let video = AVCaptureVideoDataOutput()
     private let depth = AVCaptureDepthDataOutput()
     private let session = AVCaptureSession()
@@ -71,7 +74,12 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
     }
 
     private func configure(orientation: UIInterfaceOrientation) throws {
-        portrait = orientation == .portrait
+        switch orientation {
+        case .landscapeLeft: axes = .landscapeLeft
+        case .landscapeRight: axes = .landscapeRight
+        case .portraitUpsideDown: axes = .upsideDown
+        default: axes = .portrait
+        }
         guard let device = AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) else {
             throw Failure.unsupported
         }
@@ -82,28 +90,53 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
         guard session.canAddInput(input) else { throw Failure.unavailable }
         session.addInput(input)
 
-        // Prefer a modest video resolution with native metric depth. No
-        // stereo disparity fallback that could claim false contact.
-        func width(_ f: AVCaptureDevice.Format) -> Int32 { f.formatDescription.dimensions.width }
-        let candidates = device.formats.filter { !$0.supportedDepthDataFormats.isEmpty }
-            .sorted { abs(width($0) - 1280) < abs(width($1) - 1280) }
-        var pair: (AVCaptureDevice.Format, AVCaptureDevice.Format)?
-        for format in candidates {
+        // Only compare fields of view where synchronized depth is available.
+        // The widest video-only format need not support TrueDepth.
+        typealias Format = AVCaptureDevice.Format
+        func width(_ f: Format) -> Int32 { f.formatDescription.dimensions.width }
+        func minimumZoom(_ f: Format) -> CGFloat {
+            if #available(iOS 17.2, *) {
+                return f.supportedVideoZoomRangesForDepthDataDelivery.map(\.lowerBound).min() ?? 1
+            }
+            return f.supportedVideoZoomFactorsForDepthDataDelivery.min() ?? 1
+        }
+        var choice: (rgb: Format, depth: Format, zoom: CGFloat)?
+        var best = (0.0, 0.0, Int32.min, Int32.min)
+        for format in device.formats where !format.supportedDepthDataFormats.isEmpty {
             let metric = format.supportedDepthDataFormats.filter {
                 let type = CMFormatDescriptionGetMediaSubType($0.formatDescription)
                 return type == kCVPixelFormatType_DepthFloat16 || type == kCVPixelFormatType_DepthFloat32
             }
-            if let best = metric.max(by: { width($0) < width($1) }) {
-                pair = (format, best)
-                break
+            guard let depth = metric.max(by: { width($0) < width($1) }) else { continue }
+            let zoom = minimumZoom(format)
+            let size = format.formatDescription.dimensions
+            let coverage = axes.coverage(degrees: Double(format.videoFieldOfView),
+                                         aspect: Double(size.width) / Double(size.height), zoom: zoom)
+            let rank = (coverage.vertical, coverage.horizontal, width(depth), -abs(size.width - 1280))
+            if rank > best {
+                best = rank
+                choice = (format, depth, zoom)
             }
         }
-        guard let (format, depthFormat) = pair else { throw Failure.unsupported }
+        guard let (format, depthFormat, zoom) = choice else { throw Failure.unsupported }
         try device.lockForConfiguration()
         device.activeFormat = format
         device.activeDepthDataFormat = depthFormat
-        fieldOfView = Double(format.videoFieldOfView) * .pi / 180
+        if device.isGeometricDistortionCorrectionSupported {
+            device.isGeometricDistortionCorrectionEnabled = false
+        }
+        if zoom >= device.minAvailableVideoZoomFactor, zoom <= device.maxAvailableVideoZoomFactor {
+            device.videoZoomFactor = zoom
+        }
+        let actualZoom = device.videoZoomFactor
         device.unlockForConfiguration()
+
+        let halfAngle = Double(format.videoFieldOfView) * .pi / 360
+        fieldOfView = 2 * atan(tan(halfAngle) / actualZoom)
+        let size = format.formatDescription.dimensions
+        let coverage = axes.coverage(degrees: Double(format.videoFieldOfView),
+                                     aspect: Double(size.width) / Double(size.height), zoom: actualZoom)
+        verticalFOV = Int((360 * atan(coverage.vertical) / .pi).rounded())
 
         video.alwaysDiscardsLateVideoFrames = true
         depth.alwaysDiscardsLateDepthData = true
@@ -185,32 +218,39 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
             let tips = pads.map { $0.points.isEmpty ? nil : $0.points[1] }
             let time = CMTimeGetSeconds(rgb.sampleBuffer.presentationTimeStamp)
             let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
-            let gravity = motion.deviceMotion.map { SIMD3($0.gravity.x, $0.gravity.y, $0.gravity.z) }
+            let gravity = motion.deviceMotion.map {
+                axes.orientedGravity(SIMD3($0.gravity.x, $0.gravity.y, $0.gravity.z))
+            }
             var readings = pads.map { pad -> DeskReading in
                 guard let base = pad.base, !pad.points.isEmpty else { return DeskReading() }
                 return DeskReading(pose: DeskReading.pose(tip: pad.points[1], base: base, size: size))
             }
             // Video drives the preview and pose calibration even on frames
             // where TrueDepth returns no matching data.
-            if portrait, let gravity,
+            var desk: DeskMap?
+            if let gravity,
                let map = collection.synchronizedData(for: depth) as? AVCaptureSynchronizedDepthData,
                !map.depthDataWasDropped {
-                addHeights(to: &readings, pads: pads, data: map.depthData, gravity: gravity)
+                desk = addHeights(to: &readings, pads: pads, data: map.depthData, gravity: gravity)
             }
             calibration.process(readings, gravity: gravity, time: time)
-            let source = CIImage(cvPixelBuffer: pixels)
+            // Wide formats may be several megapixels. Keep the full view
+            // but avoid rendering more pixels than the preview can show.
+            let scale = min(1, 960 / max(size.width, size.height))
+            let source = CIImage(cvPixelBuffer: pixels).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             guard let image = context.createCGImage(source, from: source.extent) else { return }
             stream.continuation.yield(DeskFrame(image: image, tips: tips, readings: readings,
+                                               desk: desk, verticalFOV: verticalFOV,
                                                calibration: calibration, timestamp: CACurrentMediaTime()))
         }
     }
 
     private func addHeights(to readings: inout [DeskReading], pads: [Pad], data: AVDepthData,
-                            gravity: SIMD3<Double>) {
+                            gravity: SIMD3<Double>) -> DeskMap? {
         let buffer = data.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
-        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
         let values = base.assumingMemoryBound(to: Float.self)
         let stride = CVPixelBufferGetBytesPerRow(buffer) / MemoryLayout<Float>.stride
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
@@ -231,13 +271,21 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
         }
         let geometry = projection(for: data, width: width, height: height)
         projection = geometry
+        var hand = CGRect.null
+        for pad in pads {
+            for p in pad.points { hand = hand.union(CGRect(origin: p, size: .zero)) }
+            if let base = pad.base { hand = hand.union(CGRect(origin: base, size: .zero)) }
+        }
+        let desk = DeskMap(projection: geometry, gravity: gravity,
+                           excluding: hand.insetBy(dx: -0.08, dy: -0.05), depth: depthMM)
         for i in pads.indices {
             let heights = pads[i].points.compactMap { point -> Double? in
                 guard let z = depthMM(point) else { return nil }
                 return DeskReading.height(at: point, depth: z, projection: geometry, gravity: gravity)
-            }.sorted()
-            if heights.count >= 2 { readings[i].height = heights[heights.count / 2] }
+            }
+            readings[i].measure(heights: heights, desk: desk)
         }
+        return desk
     }
 
     private struct Pad {

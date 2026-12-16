@@ -4,6 +4,7 @@ import SwiftUI
 /// Deliberately independent of the receiver, pairing and remote input.
 struct DeskContactView: View {
     @Environment(\.scenePhase) private var scene
+    @State private var showDesk = true
     @State private var runID: UUID?
     @State private var camera: DeskCamera?
     @State private var frame: DeskFrame?
@@ -26,7 +27,7 @@ struct DeskContactView: View {
                     } else if runID == nil {
                         introduction
                     } else {
-                        ProgressView("Starting depth camera…")
+                        ProgressView("Starting front camera…")
                     }
                 }
                 .padding()
@@ -59,8 +60,8 @@ struct DeskContactView: View {
             Label("Front camera test", systemImage: "hand.point.down")
                 .font(.title3.bold())
             setupDiagram
-            Text("Rest the bottom edge of the phone directly on the desk in portrait. Lean the top toward your fingers at about 45°, with the screen facing down toward your hand. Brace the phone so it stays still.")
-            Text("Keep your palm down. Use your other hand to record two poses with your index and middle fingers, first resting on the desk and then lifted.")
+            Text("Stand your phone upright on the desk with the screen facing you. Move your hand away from the phone until you see your fingertips in the preview.")
+            Text("Keep your palm down and record two poses, fingers resting and fingers lifted. Try landscape if you need the camera closer to the desk.")
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -77,32 +78,33 @@ struct DeskContactView: View {
     private var setupDiagram: some View {
         Canvas { context, size in
             context.translateBy(x: size.width / 2 - 140, y: 0)
-            let foot = CGPoint(x: 236, y: 100)
-            let lens = CGPoint(x: 150, y: 14)
-            let pad = CGPoint(x: 64, y: 100)
+            // Side view. The lower edge of the field of view meets the
+            // desk some distance from an upright phone.
+            let lens = CGPoint(x: 245, y: 14)
+            let edge = CGPoint(x: 125, y: 100)
+            var cone = Path()
+            cone.move(to: lens)
+            cone.addLine(to: CGPoint(x: 10, y: 14))
+            cone.addLine(to: CGPoint(x: 10, y: 100))
+            cone.addLine(to: edge)
+            cone.closeSubpath()
+            context.fill(cone, with: .color(.teal.opacity(0.12)))
             var desk = Path()
-            desk.move(to: CGPoint(x: 6, y: 101))
+            desk.move(to: CGPoint(x: 10, y: 101))
             desk.addLine(to: CGPoint(x: 274, y: 101))
             context.stroke(desk, with: .color(.secondary), lineWidth: 2)
-            var phone = Path()
-            phone.move(to: lens)
-            phone.addLine(to: foot)
-            phone.addLine(to: CGPoint(x: 243, y: 93))
-            phone.addLine(to: CGPoint(x: 157, y: 7))
-            phone.closeSubpath()
-            context.fill(phone, with: .color(.primary))
+            context.fill(Path(roundedRect: CGRect(x: 245, y: 6, width: 10, height: 95), cornerRadius: 3),
+                         with: .color(.primary))
             var ray = Path()
             ray.move(to: lens)
-            ray.addLine(to: pad)
-            context.stroke(ray, with: .color(.accentColor), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
-            context.fill(Path(ellipseIn: CGRect(x: 148, y: 9, width: 8, height: 8)), with: .color(.accentColor))
-            context.fill(Path(roundedRect: CGRect(x: 32, y: 97, width: 64, height: 5), cornerRadius: 2),
-                         with: .color(.accentColor))
-            var angle = Path()
-            angle.addArc(center: foot, radius: 32, startAngle: .degrees(180), endAngle: .degrees(225), clockwise: false)
-            context.stroke(angle, with: .color(.secondary))
-            context.draw(Text("45°").font(.callout.bold()), at: CGPoint(x: 185, y: 79))
-            context.draw(Text("Fingers").font(.caption), at: CGPoint(x: 48, y: 82))
+            ray.addLine(to: edge)
+            context.stroke(ray, with: .color(.teal), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
+            context.fill(Path(ellipseIn: CGRect(x: 242, y: 10, width: 8, height: 8)), with: .color(.teal))
+            context.fill(Path(roundedRect: CGRect(x: 10, y: 98, width: 115, height: 5), cornerRadius: 2),
+                         with: .color(.teal))
+            context.draw(Text("Fingers").font(.callout.bold()), at: CGPoint(x: 67, y: 60))
+            context.draw(Image(systemName: "hand.point.down.fill"), at: CGPoint(x: 67, y: 84))
+            context.draw(Text("Blind spot").font(.caption), at: CGPoint(x: 197, y: 84))
         }
         .frame(height: 110)
         .accessibilityHidden(true)
@@ -115,6 +117,18 @@ struct DeskContactView: View {
             .scaleEffect(x: -1, y: 1)
             .overlay {
                 GeometryReader { geo in
+                    if showDesk, let desk = frame.desk {
+                        Canvas { context, size in
+                            var dots = Path()
+                            for point in desk.points {
+                                let x = (1 - point.x) * size.width, y = point.y * size.height
+                                dots.addEllipse(in: CGRect(x: x - 1.6, y: y - 1.6, width: 3.2, height: 3.2))
+                            }
+                            context.stroke(dots, with: .color(.black.opacity(0.5)), lineWidth: 1)
+                            context.fill(dots, with: .color(.mint))
+                        }
+                        .allowsHitTesting(false)
+                    }
                     ForEach(frame.tips.indices, id: \.self) { i in
                         if let p = frame.tips[i] {
                             let state = frame.calibration.fingers.isEmpty ? DeskFinger.State.unknown : frame.calibration.fingers[i].state
@@ -145,6 +159,17 @@ struct DeskContactView: View {
     private func controls(_ frame: DeskFrame) -> some View {
         let lab = frame.calibration
         return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Button { showDesk.toggle() } label: {
+                    Label(showDesk ? "Hide desk guide" : "Show desk guide",
+                          systemImage: showDesk ? "eye.slash" : "eye")
+                }
+                Spacer()
+                if frame.verticalFOV > 0 {
+                    Text("≈ \(frame.verticalFOV)° vertical view").monospacedDigit()
+                }
+            }
+            .font(.footnote)
             if let problem = lab.problem {
                 Text(message(problem)).font(.footnote).foregroundStyle(.orange)
             }
@@ -189,7 +214,13 @@ struct DeskContactView: View {
                 switch step {
                 case .rest:
                     Text("1 of 2 · Touch").font(.headline)
-                    Text("Rest your index and middle fingertips on the desk, slightly apart. Keep the two markers visible.")
+                    Text("Rest your index and middle fingertips slightly apart. Keep the I and M markers visible.")
+                    if showDesk {
+                        Text(frame.desk == nil
+                             ? "No clear desk patch yet. You can still record both poses when your fingers are visible."
+                             : "Green dots show the desk detected around your hand.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 case .hover:
                     Text("2 of 2 · Hover").font(.headline)
                     Text("Leave your palm on the desk. Lift both fingers 1–2 cm above the same spots and hold still.")
@@ -212,7 +243,7 @@ struct DeskContactView: View {
                 }
                 .font(.footnote)
                 if frame.readings.contains(where: { $0.height == nil && $0.pose == nil }) {
-                    Text("Show your fingertips and knuckles. Move your hand farther from the phone if needed.")
+                    Text("Slide your hand farther from the phone until the camera sees your fingertips and knuckles.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 HStack {
