@@ -4,40 +4,31 @@ import SwiftUI
 /// Deliberately independent of the receiver, pairing and remote input.
 struct DeskContactView: View {
     @Environment(\.scenePhase) private var scene
-    @State private var showDesk = true
+    // Store the reference here, but observe it only in DeskStream.
+    @State private var feed = DeskFeed()
     @State private var runID: UUID?
     @State private var camera: DeskCamera?
-    @State private var frame: DeskFrame?
     @State private var failure: String?
     @State private var orientation = UIInterfaceOrientation.unknown
 
     var body: some View {
         GeometryReader { geometry in
-            let wide = geometry.size.width > geometry.size.height
-            ScrollView {
-                VStack(spacing: 16) {
-                    if let frame {
-                        let layout = wide ? AnyLayout(HStackLayout(spacing: 16)) : AnyLayout(VStackLayout(spacing: 12))
-                        layout {
-                            preview(frame)
-                                .frame(maxWidth: wide ? geometry.size.width * 0.47 : .infinity,
-                                       maxHeight: max(180, geometry.size.height * (wide ? 0.72 : 0.46)))
-                            controls(frame)
-                        }
-                    } else if runID == nil {
+            Group {
+                if runID != nil {
+                    DeskStream(feed: feed) {
+                        feed.carriedHits = [0, 0]
+                        camera?.perform(.clearCounts)
+                    }
+                } else {
+                    ScrollView {
                         introduction
-                    } else {
-                        ProgressView("Starting front camera…")
+                            .frame(maxWidth: 530, alignment: .leading)
+                            .padding()
+                            .frame(maxWidth: .infinity)
                     }
                 }
-                .padding()
             }
-            .onChange(of: geometry.size) { _ in
-                if runID != nil, orientation != ActiveScene.windowScene?.interfaceOrientation {
-                    stop()
-                    failure = String(localized: "Orientation changed. Start again with the phone in its new position.")
-                }
-            }
+            .onChange(of: geometry.size) { _ in updateOrientation() }
         }
         .navigationTitle("Camera Trackpad Test")
         .navigationBarTitleDisplayMode(.inline)
@@ -59,219 +50,29 @@ struct DeskContactView: View {
         VStack(alignment: .leading, spacing: 18) {
             Label("Front camera test", systemImage: "hand.point.down")
                 .font(.title3.bold())
-            setupDiagram
-            Text("Stand your phone upright on the desk with the screen facing you. Move your hand away from the phone until you see your fingertips in the preview.")
-            Text("Keep your palm down and record two poses, fingers resting and fingers lifted. Try landscape if you need the camera closer to the desk.")
+            Text("Prop your phone at a comfortable angle. Keep your fingertips and some clear, level desk in view. If your fingers are hidden near the base, move your hand farther away or turn the phone sideways.")
+            Text("Touch detection starts automatically. Tap, hover or slide your index and middle fingers. Green dots mark the desk. Switch views to compare the video and depth map.")
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             }
-            Button("Start Camera") { start() }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("deskCameraStart")
-            Text("Video, depth and phone tilt stay on this device. Nothing is saved or sent to the Mac. Stopping clears calibration.")
+            Button("Start Camera") {
+                orientation = ActiveScene.windowScene?.interfaceOrientation ?? .portrait
+                runID = UUID()
+            }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("deskCameraStart")
+            Text("Contact is estimated from depth. Video, depth and phone tilt stay on this device. Nothing is saved or sent to the Mac.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: 530, alignment: .leading)
     }
 
-    private var setupDiagram: some View {
-        Canvas { context, size in
-            context.translateBy(x: size.width / 2 - 140, y: 0)
-            // Side view. The lower edge of the field of view meets the
-            // desk some distance from an upright phone.
-            let lens = CGPoint(x: 245, y: 14)
-            let edge = CGPoint(x: 125, y: 100)
-            var cone = Path()
-            cone.move(to: lens)
-            cone.addLine(to: CGPoint(x: 10, y: 14))
-            cone.addLine(to: CGPoint(x: 10, y: 100))
-            cone.addLine(to: edge)
-            cone.closeSubpath()
-            context.fill(cone, with: .color(.teal.opacity(0.12)))
-            var desk = Path()
-            desk.move(to: CGPoint(x: 10, y: 101))
-            desk.addLine(to: CGPoint(x: 274, y: 101))
-            context.stroke(desk, with: .color(.secondary), lineWidth: 2)
-            context.fill(Path(roundedRect: CGRect(x: 245, y: 6, width: 10, height: 95), cornerRadius: 3),
-                         with: .color(.primary))
-            var ray = Path()
-            ray.move(to: lens)
-            ray.addLine(to: edge)
-            context.stroke(ray, with: .color(.teal), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
-            context.fill(Path(ellipseIn: CGRect(x: 242, y: 10, width: 8, height: 8)), with: .color(.teal))
-            context.fill(Path(roundedRect: CGRect(x: 10, y: 98, width: 115, height: 5), cornerRadius: 2),
-                         with: .color(.teal))
-            context.draw(Text("Fingers").font(.callout.bold()), at: CGPoint(x: 67, y: 60))
-            context.draw(Image(systemName: "hand.point.down.fill"), at: CGPoint(x: 67, y: 84))
-            context.draw(Text("Blind spot").font(.caption), at: CGPoint(x: 197, y: 84))
-        }
-        .frame(height: 110)
-        .accessibilityHidden(true)
-    }
-
-    private func preview(_ frame: DeskFrame) -> some View {
-        Image(decorative: frame.image, scale: 1)
-            .resizable()
-            .scaledToFit()
-            .scaleEffect(x: -1, y: 1)
-            .overlay {
-                GeometryReader { geo in
-                    if showDesk, let desk = frame.desk {
-                        Canvas { context, size in
-                            var dots = Path()
-                            for point in desk.points {
-                                let x = (1 - point.x) * size.width, y = point.y * size.height
-                                dots.addEllipse(in: CGRect(x: x - 1.6, y: y - 1.6, width: 3.2, height: 3.2))
-                            }
-                            context.stroke(dots, with: .color(.black.opacity(0.5)), lineWidth: 1)
-                            context.fill(dots, with: .color(.mint))
-                        }
-                        .allowsHitTesting(false)
-                    }
-                    ForEach(frame.tips.indices, id: \.self) { i in
-                        if let p = frame.tips[i] {
-                            let state = frame.calibration.fingers.isEmpty ? DeskFinger.State.unknown : frame.calibration.fingers[i].state
-                            Text(i == 0 ? "I" : "M")
-                                .font(.caption.bold())
-                                .foregroundStyle(.black)
-                                .frame(width: 22, height: 22)
-                                .background(color(state), in: Circle())
-                                .overlay(Circle().stroke(.white, lineWidth: 1.5))
-                                .position(x: (1 - p.x) * geo.size.width,
-                                          y: p.y * geo.size.height)
-                        }
-                    }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .accessibilityLabel("Camera preview with fingertip markers")
-    }
-
-    private func color(_ state: DeskFinger.State) -> Color {
-        switch state {
-        case .unknown: .white
-        case .touching: .green
-        case .hover: .cyan
-        }
-    }
-
-    private func controls(_ frame: DeskFrame) -> some View {
-        let lab = frame.calibration
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Button { showDesk.toggle() } label: {
-                    Label(showDesk ? "Hide desk guide" : "Show desk guide",
-                          systemImage: showDesk ? "eye.slash" : "eye")
-                }
-                Spacer()
-                if frame.verticalFOV > 0 {
-                    Text("≈ \(frame.verticalFOV)° vertical view").monospacedDigit()
-                }
-            }
-            .font(.footnote)
-            if let problem = lab.problem {
-                Text(message(problem)).font(.footnote).foregroundStyle(.orange)
-            }
-            if lab.step == .test {
-                ForEach(lab.fingers.indices, id: \.self) { i in
-                    let finger = lab.fingers[i]
-                    HStack {
-                        Text(i == 0 ? "Index" : "Middle").fontWeight(.medium)
-                        Spacer()
-                        switch finger.state {
-                        case .unknown: Text("Unknown").foregroundStyle(.secondary)
-                        case .touching: Label("Touch", systemImage: "circle.fill").foregroundStyle(.green)
-                        case .hover: Label("Hover", systemImage: "circle").foregroundStyle(.blue)
-                        }
-                        Text("\(finger.count) hits").monospacedDigit()
-                    }
-                    if let delta = finger.difference {
-                        switch finger.source {
-                        case .depth:
-                            Text("Depth · Lift \(Int(delta.rounded())) mm")
-                                .monospacedDigit().font(.caption).foregroundStyle(.secondary)
-                        case .pose:
-                            Text("Pose estimate · \(Int((100 * delta / finger.separation).rounded()))% of calibrated lift")
-                                .monospacedDigit().font(.caption).foregroundStyle(.secondary)
-                        }
-                    } else {
-                        switch finger.source {
-                        case .depth: Text("Depth lost. Move a little farther from the phone.").font(.caption)
-                        case .pose: Text("Keep this fingertip and its knuckle visible.").font(.caption)
-                        }
-                    }
-                }
-                Text("Slide, hover and tap. A hit counts when a finger goes from hover to touch. Pose estimates depend on how you bend your fingers.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                HStack {
-                    Button("Clear Hits") { camera?.perform(.clearCounts) }
-                    Spacer()
-                    Button("Recalibrate") { camera?.perform(.reset) }
-                }
-            } else {
-                let step = lab.step
-                switch step {
-                case .rest:
-                    Text("1 of 2 · Touch").font(.headline)
-                    Text("Rest your index and middle fingertips slightly apart. Keep the I and M markers visible.")
-                    if showDesk {
-                        Text(frame.desk == nil
-                             ? "No clear desk patch yet. You can still record both poses when your fingers are visible."
-                             : "Green dots show the desk detected around your hand.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                case .hover:
-                    Text("2 of 2 · Hover").font(.headline)
-                    Text("Leave your palm on the desk. Lift both fingers 1–2 cm above the same spots and hold still.")
-                case .test: EmptyView()
-                }
-                HStack(spacing: 18) {
-                    ForEach(frame.readings.indices, id: \.self) { i in
-                        let reading = frame.readings[i]
-                        HStack(spacing: 5) {
-                            Text(i == 0 ? "Index" : "Middle").bold()
-                            if reading.height != nil {
-                                Text("Depth")
-                            } else if reading.pose != nil {
-                                Text("Pose")
-                            } else {
-                                Text("Searching…").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .font(.footnote)
-                if frame.readings.contains(where: { $0.height == nil && $0.pose == nil }) {
-                    Text("Slide your hand farther from the phone until the camera sees your fingertips and knuckles.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                HStack {
-                    Button(step == .rest ? "Record Touch" : "Record Hover") { camera?.perform(.measure) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(lab.collecting || frame.readings.contains { $0.height == nil && $0.pose == nil })
-                    if step == .hover {
-                        Button("Start Over") { camera?.perform(.reset) }
-                    }
-                }
-                if lab.collecting {
-                    ProgressView(value: lab.progress)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func message(_ problem: DeskCalibration.Problem) -> String {
-        switch problem {
-        case .missingTips: String(localized: "Tracking paused. Show both fingers and their knuckles, then retry.")
-        case .unclearContact: String(localized: "The two poses looked too similar. Try lifting your fingers a little higher with your palm down.")
-        case .moved: String(localized: "Phone tilt changed. Record both poses again.")
-        }
-    }
-
-    private func start() {
-        orientation = ActiveScene.windowScene?.interfaceOrientation ?? .portrait
+    // The widest depth format and the sensor axes can change on rotation.
+    private func updateOrientation() {
+        guard runID != nil, let next = ActiveScene.windowScene?.interfaceOrientation,
+              next != .unknown, next != orientation else { return }
+        feed.rotating = true
+        orientation = next
         runID = UUID()
     }
 
@@ -279,28 +80,42 @@ struct DeskContactView: View {
         runID = nil
         camera?.stop()
         camera = nil
-        frame = nil
+        feed.frame = nil
+        feed.rotating = false
+        feed.carriedHits = [0, 0]
         failure = nil
     }
 
     private func run(_ id: UUID) async {
-        guard await AVCaptureDevice.requestAccess(for: .video) else {
-            if runID == id {
-                stop()
-                failure = String(localized: "Allow camera access for Moonlid in iPhone or iPad Settings to run this test.")
+        if let previous = camera {
+            // Release the previous capture session before the next one takes
+            // the camera. Keep the selected view and counters through rotation.
+            await withCheckedContinuation { continuation in
+                previous.stop { continuation.resume() }
             }
+            guard runID == id, !Task.isCancelled else { return }
+            camera = nil
+        }
+        let allowed = await AVCaptureDevice.requestAccess(for: .video)
+        guard runID == id, !Task.isCancelled else { return }
+        guard allowed else {
+            stop()
+            failure = String(localized: "Allow camera access for Moonlid in iPhone or iPad Settings to run this test.")
             return
         }
-        guard runID == id, !Task.isCancelled else { return }
         let capture = DeskCamera()
         camera = capture
+        let startTime = CACurrentMediaTime()
         let watchdog = Task {
-            let startTime = CACurrentMediaTime()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard runID == id, !Task.isCancelled else { return }
-                let age = CACurrentMediaTime() - (frame?.timestamp ?? startTime)
-                if age > (frame == nil ? 8 : 1.5) {
+                // A 180° turn does not change the view's dimensions.
+                updateOrientation()
+                guard runID == id else { return }
+                let latest = feed.frame?.timestamp ?? 0
+                let started = latest >= startTime
+                if CACurrentMediaTime() - max(latest, startTime) > (started ? 1.5 : 8) {
                     stop()
                     failure = String(localized: "The front camera stopped. Check the lens and try again.")
                     return
@@ -311,10 +126,14 @@ struct DeskContactView: View {
         do {
             for try await next in capture.start(orientation: orientation) {
                 guard runID == id, !Task.isCancelled else { return }
-                frame = next
+                if let last = feed.frame, last.timestamp < startTime {
+                    for i in last.fingers.indices { feed.carriedHits[i] += last.fingers[i].count }
+                }
+                feed.frame = next
+                if feed.rotating { feed.rotating = false }
             }
         } catch {
-            guard runID == id else { return }
+            guard runID == id, !Task.isCancelled else { return }
             stop()
             if case DeskCamera.Failure.unsupported = error {
                 failure = String(localized: "This test requires a compatible front TrueDepth camera.")
@@ -322,5 +141,276 @@ struct DeskContactView: View {
                 failure = String(localized: "Couldn’t start the front camera. Close other camera apps and retry.")
             }
         }
+    }
+}
+
+// Only the stream observes every frame. The navigation bar, session task
+// and permission UI stay outside the camera's update cycle.
+private final class DeskFeed: ObservableObject {
+    @Published var frame: DeskFrame?
+    @Published var rotating = false
+    var carriedHits = [0, 0]
+}
+
+private struct DeskStream: View {
+    @ObservedObject var feed: DeskFeed
+    let clearHits: () -> Void
+
+    var body: some View {
+        if let frame = feed.frame {
+            DeskLiveView(frame: frame, clearHits: clearHits, carriedHits: feed.carriedHits)
+                .disabled(feed.rotating)
+                .transaction { $0.animation = nil }
+        } else {
+            ProgressView("Starting front camera…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct DeskLiveView: View {
+    enum Mode { case video, depth, overlay, both }
+    private enum Guide { case desk, hand, depth, tracking }
+
+    let frame: DeskFrame
+    let clearHits: () -> Void
+    var carriedHits = [0, 0]
+    @State var mode: Mode = .video
+    @State private var showDesk = true
+    @State private var guide: Guide?
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .subheadline) private var statusHeight: CGFloat = 24
+    @ScaledMetric(relativeTo: .footnote) private var hintHeight: CGFloat = 36
+
+    var body: some View {
+        GeometryReader { geometry in
+            let wide = geometry.size.width > geometry.size.height
+            if textSize.isAccessibilitySize || geometry.size.height < 250 {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        picker
+                        previews(wide: wide).frame(height: max(220, geometry.size.height * 0.5))
+                        details
+                    }
+                }
+            } else if wide {
+                HStack(spacing: 16) {
+                    previews(wide: true)
+                    VStack(spacing: 10) {
+                        picker
+                        details
+                    }
+                    .frame(width: min(390, geometry.size.width * 0.49))
+                }
+            } else {
+                VStack(spacing: 12) {
+                    picker
+                    previews(wide: false)
+                    details
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .task(id: detectedGuide) {
+            // A dropped depth frame mustn't replace the instructions.
+            if guide != nil { try? await Task.sleep(for: .milliseconds(300)) }
+            if !Task.isCancelled { guide = detectedGuide }
+        }
+    }
+
+    private var picker: some View {
+        Picker("Camera view", selection: $mode) {
+            Text("Video").tag(Mode.video)
+            Text("Depth").tag(Mode.depth)
+            Text("Overlay").tag(Mode.overlay)
+            Text("Both").tag(Mode.both)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    @ViewBuilder
+    private func previews(wide: Bool) -> some View {
+        if mode == .both {
+            let layout = wide ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                preview(.video)
+                preview(.depth)
+            }
+        } else {
+            preview(mode)
+        }
+    }
+
+    private func preview(_ kind: Mode) -> some View {
+        GeometryReader { geo in
+            // Fit one rectangle for video, depth and every marker. Native
+            // depth resolution can differ from the scaled video preview.
+            let size = CGSize(width: frame.image.width, height: frame.image.height)
+            let rect = AVMakeRect(aspectRatio: size, insideRect: CGRect(origin: .zero, size: geo.size))
+            ZStack {
+                if kind != .depth {
+                    Image(decorative: frame.image, scale: 1)
+                        .resizable()
+                        .scaleEffect(x: -1, y: 1)
+                }
+                if kind != .video, let depth = frame.depthImage {
+                    Image(decorative: depth, scale: 1)
+                        .resizable()
+                        .interpolation(.none)
+                        .scaleEffect(x: -1, y: 1)
+                        .opacity(kind == .overlay ? 0.52 : 1)
+                }
+                markers
+                if kind != .video && frame.depthImage == nil {
+                    Text("Waiting for depth")
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .padding(6)
+                        .background(.black.opacity(0.65), in: Capsule())
+                }
+            }
+            .frame(width: rect.width, height: rect.height)
+            .position(x: rect.midX, y: rect.midY)
+        }
+        .background(Color(white: 0.055))
+        .overlay(alignment: .topLeading) {
+            if mode == .both {
+                Text(kind == .video ? "Video" : "Depth")
+                    .font(.caption.weight(.medium)).foregroundStyle(.white)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(7)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(kind == .video ? "Camera preview" : kind == .depth ? "Depth map" : "Video with depth overlay")
+    }
+
+    private var markers: some View {
+        Canvas { context, size in
+            if showDesk, let desk = frame.desk {
+                var dots = Path()
+                for point in desk.points {
+                    let x = (1 - point.x) * size.width, y = point.y * size.height
+                    dots.addEllipse(in: CGRect(x: x - 1.5, y: y - 1.5, width: 3, height: 3))
+                }
+                context.stroke(dots, with: .color(.black.opacity(0.55)), lineWidth: 1)
+                context.fill(dots, with: .color(.mint))
+            }
+            for i in frame.tips.indices {
+                guard let point = frame.tips[i] else { continue }
+                let center = CGPoint(x: (1 - point.x) * size.width, y: point.y * size.height)
+                let ring = Path(ellipseIn: CGRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20))
+                let state = frame.fingers[i].state
+                let fill: Color = state == .touching ? .green : state == .hover ? .cyan : .white
+                context.fill(ring, with: .color(fill))
+                context.stroke(ring, with: .color(.black.opacity(0.6)), lineWidth: 1)
+                context.draw(Text(i == 0 ? "I" : "M").font(.caption.bold()).foregroundColor(.black), at: center)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var detectedGuide: Guide {
+        if frame.desk == nil { return .desk }
+        if frame.tips.allSatisfy({ $0 == nil }) { return .hand }
+        if frame.fingers.allSatisfy({ $0.state == .unknown }) { return .depth }
+        return .tracking
+    }
+
+    private var hint: LocalizedStringKey {
+        switch guide ?? detectedGuide {
+        case .desk: "Keep a clear patch of level desk in view while the phone settles."
+        case .hand: "Move your hand away from the phone until you see your fingertips."
+        case .depth: "Separate your fingers so the camera can read their depth."
+        case .tracking: "Gap estimates distance above the desk. A hit counts when hover changes to touch."
+        }
+    }
+
+    private var details: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Toggle("Desk dots", isOn: $showDesk)
+                    .toggleStyle(.button).controlSize(.small)
+                Spacer()
+                if mode == .video {
+                    Text("≈ \(frame.verticalFOV)° vertical view").monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    depthScale
+                }
+            }
+            .font(.caption)
+            HStack(spacing: 10) {
+                fingerCard(0)
+                fingerCard(1)
+            }
+            // Reserve the same line boxes regardless of the current
+            // symbol or hint so a status change never resizes the preview.
+            HStack {
+                let looking = (guide ?? detectedGuide) == .desk
+                Label(looking ? "Finding desk" : "Desk detected", systemImage: looking ? "viewfinder" : "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Button("Clear Hits", action: clearHits).font(.subheadline)
+            }
+            .frame(height: statusHeight)
+            Text(hint)
+                .font(.footnote).foregroundStyle(.secondary)
+                .lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                .minimumScaleFactor(0.8)
+                .frame(height: textSize.isAccessibilitySize ? nil : hintHeight, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var depthScale: some View {
+        HStack(spacing: 5) {
+            Text("15 cm")
+            LinearGradient(colors: [
+                Color(red: 1, green: 0.84, blue: 0.36),
+                Color(red: 0.15, green: 0.8, blue: 0.82),
+                Color(red: 0.20, green: 0.23, blue: 0.56)
+            ], startPoint: .leading, endPoint: .trailing)
+            .frame(width: 65, height: 8)
+            .clipShape(Capsule())
+            Text("1 m+")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Depth ranges from amber at 15 centimetres to indigo at one metre. Black indicates missing depth.")
+    }
+
+    private func fingerCard(_ i: Int) -> some View {
+        let finger = frame.fingers[i]
+        let state = finger.state
+        let hits = finger.count + carriedHits[i]
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                Text(i == 0 ? "Index" : "Middle").fontWeight(.medium)
+                Spacer(minLength: 0)
+                Circle().fill(state == .touching ? Color.green : state == .hover ? .cyan : .secondary)
+                    .frame(width: 8, height: 8)
+                Text(state == .touching ? "Touch" : state == .hover ? "Hover" : "Unknown")
+            }
+            HStack(spacing: 4) {
+                if let gap = finger.gap {
+                    Text("Gap \(Int(gap.rounded())) mm")
+                } else {
+                    Text("Gap —")
+                }
+                Spacer(minLength: 0)
+                Text("\(hits) hits")
+            }
+            .font(.caption).monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+        .font(.subheadline)
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .padding(12)
+        .frame(maxWidth: .infinity)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
     }
 }

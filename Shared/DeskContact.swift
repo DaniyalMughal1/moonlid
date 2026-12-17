@@ -55,257 +55,275 @@ enum DeskOrientation {
     }
 }
 
-// A horizontal desk has one height along gravity, even near the bottom of
-// an upright camera image. Look for that height in the live depth map,
-// without asking for an empty desk or blocking calibration on this fit.
+// Positions and distances below are in camera space, in millimetres.
+// The plane normal points from the camera toward the tabletop.
 struct DeskMap {
     let height: Double
+    let normal: SIMD3<Double>
     let points: [CGPoint]
+
+    private struct Sample {
+        let image: CGPoint
+        let position: SIMD3<Double>
+        let distance: Double
+    }
 
     init?(projection: DeskProjection, gravity: SIMD3<Double>, excluding hand: CGRect,
           depth: (CGPoint) -> Double?) {
-        var samples: [(point: CGPoint, height: Double)] = []
-        for row in 1...19 {
+        guard (0.95...1.05).contains(simd_length(gravity)) else { return nil }
+        let down = simd_normalize(SIMD3(-gravity.x, -gravity.y, gravity.z))
+        // Gravity seeds the fit and rejects walls. It doesn't prescribe the
+        // phone's pitch, the lens height or a fixed region of the image.
+        var samples: [Sample] = []
+        for row in 1...27 {
             for column in 1...19 {
-                let p = CGPoint(x: Double(column) / 20, y: Double(row) / 20)
-                guard !hand.contains(p), let z = depth(p),
-                      let h = DeskReading.height(at: p, depth: z, projection: projection, gravity: gravity),
-                      (-600 ... -20).contains(h) else { continue }
-                samples.append((p, h))
+                let p = CGPoint(x: Double(column) / 20, y: Double(row) / 28)
+                guard !hand.contains(p), let z = depth(p), (50...1500).contains(z) else { continue }
+                let position = z * projection.ray(p)
+                let distance = simd_dot(position, down)
+                guard (10...1000).contains(distance) else { continue }
+                samples.append(Sample(image: p, position: position, distance: distance))
             }
         }
         guard samples.count >= 16 else { return nil }
-        samples.sort { $0.height < $1.height }
+        samples.sort { $0.distance < $1.distance }
         var start = 0
         var best = 0..<0
         for end in samples.indices {
-            while samples[end].height - samples[start].height > 10 { start += 1 }
+            while samples[end].distance - samples[start].distance > 14 { start += 1 }
             if end - start + 1 > best.count { best = start..<(end + 1) }
         }
-        // A single row on a vertical wall can also have constant height.
-        // Require support across the image and along the desk.
         guard best.count >= 16 else { return nil }
-        let patch = samples[best].map(\.point)
-        let bounds = patch.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
-        guard bounds.width >= 0.30, bounds.height >= 0.095 else { return nil }
-        height = samples[best.lowerBound + best.count / 2].height
-        points = patch
+
+        // Fit the actual plane to the dominant patch, then refit with
+        // its inliers. This corrects for slight desk slope, noisy depth
+        // and small discrepancies between camera and motion coordinates.
+        var patch = Array(samples[best])
+        var n = down
+        var distance = patch[patch.count / 2].distance
+        for _ in 0..<2 {
+            guard let fit = Self.fit(patch, down: down) else { return nil }
+            n = fit.normal
+            distance = fit.distance
+            patch = samples.filter { abs(simd_dot(n, $0.position) - distance) <= 5 }
+            guard patch.count >= 16 else { return nil }
+        }
+        let bounds = patch.reduce(CGRect.null) { $0.union(CGRect(origin: $1.image, size: .zero)) }
+        guard bounds.width >= 0.24, bounds.height >= 0.07 else { return nil }
+        normal = n
+        height = -distance
+        points = patch.map(\.image)
     }
+
+    // Regress height against two orthogonal axes in the horizontal plane.
+    // A line or a vertical wall cannot establish a support surface.
+    private static func fit(_ patch: [Sample], down: SIMD3<Double>) -> (normal: SIMD3<Double>, distance: Double)? {
+        let center = patch.reduce(SIMD3<Double>.zero) { $0 + $1.position } / Double(patch.count)
+        let axis = abs(down.x) < 0.8 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0)
+        let u = simd_normalize(simd_cross(down, axis))
+        let v = simd_cross(down, u)
+        var xx = 0.0, xy = 0.0, yy = 0.0, xh = 0.0, yh = 0.0
+        for sample in patch {
+            let p = sample.position - center
+            let x = simd_dot(p, u), y = simd_dot(p, v), h = simd_dot(p, down)
+            xx += x * x
+            xy += x * y
+            yy += y * y
+            xh += x * h
+            yh += y * h
+        }
+        let det = xx * yy - xy * xy
+        guard det > 0, det > 16 * Double(patch.count) * (xx + yy) else { return nil }
+        let a = (xh * yy - yh * xy) / det
+        let b = (yh * xx - xh * xy) / det
+        let n = simd_normalize(down - a * u - b * v)
+        let distance = simd_dot(n, center)
+        guard simd_dot(n, down) >= 0.98, (15...1000).contains(distance) else { return nil }
+        return (n, distance)
+    }
+
+    func clearance(_ position: SIMD3<Double>) -> Double {
+        -height - simd_dot(position, normal)
+    }
+
+    func agrees(with previous: DeskMap) -> Bool {
+        abs(height - previous.height) < 8 && simd_distance(normal, previous.normal) < 0.05
+    }
+}
+
+private func median(_ values: [Double]) -> Double {
+    let sorted = values.sorted()
+    let mid = sorted.count / 2
+    return (sorted[mid] + sorted[sorted.count - 1 - mid]) / 2
 }
 
 struct DeskReading {
-    // Both heights are relative to the lens. Keep them in the same
-    // coordinate system when the desk is briefly hidden by a hand.
-    var height: Double?
-    var surface: Double?
-    var pose: SIMD2<Double>?
+    let point: CGPoint?
+    private var samples: [SIMD3<Double>] = []
+    private var radii: [Double] = []
 
-    static func height(at point: CGPoint, depth: Double, projection: DeskProjection,
-                       gravity: SIMD3<Double>) -> Double? {
-        guard (50...1500).contains(depth), (0.95...1.05).contains(simd_length(gravity)) else { return nil }
-        let down = SIMD3(-gravity.x, -gravity.y, gravity.z)
-        let distance = depth * simd_dot(projection.ray(point), down)
-        guard (2...1500).contains(distance) else { return nil }
-        return -distance
-    }
+    init(point: CGPoint? = nil) { self.point = point }
 
-    mutating func measure(heights: [Double], desk: DeskMap?) {
-        surface = desk?.height
-        // Reject samples that landed on the table through a fingertip
-        // silhouette. At shallow angles the tip can obscure the entire pad.
-        let valid = heights.filter { sample in
-            guard let surface else { return sample.isFinite }
-            return (2...80).contains(sample - surface)
+    mutating func measure(pad: [CGPoint], projection: DeskProjection,
+                          gravity: SIMD3<Double>, depth: (CGPoint) -> Double?) {
+        guard let first = pad.first, let last = pad.last,
+              (0.95...1.05).contains(simd_length(gravity)) else { return }
+        let axis = projection.ray(last) - projection.ray(first)
+        let length = simd_length(axis)
+        let scale = SIMD2(projection.focal.x / projection.size.width, projection.focal.y / projection.size.height)
+        for p in pad {
+            guard let z = depth(p), (50...1500).contains(z) else { continue }
+            samples.append(projection.ray(p) * z)
+            guard length > 0.001 else { continue }
+            // Probe across the pad in physical units. Only use a width
+            // when both edges have a measurable depth discontinuity.
+            let step = SIMD2(-axis.y, axis.x) / length * scale / z
+            func edge(_ side: Double) -> Double? {
+                for offset in stride(from: 2.0, through: 14, by: 2) {
+                    let q = CGPoint(x: p.x + step.x * offset * side, y: p.y + step.y * offset * side)
+                    guard let sample = depth(q), (50...1500).contains(sample) else { return nil }
+                    if sample - z > 9 { return offset - 1 }
+                    if sample - z < -9 { return nil }
+                }
+                return nil
+            }
+            if let left = edge(-1), let right = edge(1) {
+                let radius = (left + right) / 2
+                if (5...10).contains(radius) { radii.append(radius) }
+            }
         }
-        height = valid.count >= 2 ? median(valid) : nil
     }
 
-    // Relative to the base of this finger, so a sideways translation of
-    // the whole hand doesn't look like a tap. Use equal units on both axes.
-    static func pose(tip: CGPoint, base: CGPoint, size: CGSize) -> SIMD2<Double>? {
-        let scale = max(size.width, size.height)
-        guard scale > 0 else { return nil }
-        let vector = SIMD2((tip.x - base.x) * size.width, (tip.y - base.y) * size.height) / scale
-        return (0.025...1).contains(simd_length(vector)) ? vector : nil
+    func gap(above desk: DeskMap) -> Double? {
+        // TrueDepth sees the top or front of a rounded finger, not its
+        // underside. Approximate the pad by a spherical cap. Moving from
+        // the visible surface to its center then down to its bottom costs
+        // r * (ray · normal + 1). Use a nominal radius for unresolved edges.
+        let radius = radii.count >= 2 ? median(radii) : 7.0
+        let estimates = samples.compactMap { position -> Double? in
+            let height = desk.clearance(position)
+            guard (3...120).contains(height) else { return nil }
+            let facing = simd_dot(simd_normalize(position), desk.normal)
+            return height - radius * (1 + facing)
+        }
+        guard estimates.count >= 2 else { return nil }
+        let center = median(estimates)
+        guard center >= -7, estimates.filter({ abs($0 - center) <= 5 }).count >= 2 else { return nil }
+        return max(0, center)
     }
-}
-
-private func median(_ samples: [Double]) -> Double {
-    let sorted = samples.sorted()
-    return sorted[sorted.count / 2]
 }
 
 struct DeskFinger {
     enum State { case unknown, hover, touching }
-    enum Source {
-        case depth
-        case pose(direction: SIMD2<Double>)
-    }
-    let source: Source
-    private let resting: Double
-    private let referenceSurface: Double?
-    let separation: Double
     private(set) var state: State = .unknown
+    private(set) var point: CGPoint?
+    private(set) var gap: Double?
     private(set) var count = 0
     private var candidate: State = .unknown
-    private var consecutive = 0
-    private var previousTime: TimeInterval?
-    private(set) var difference: Double?
-
-    // Learn one signal per finger. Never switch units during a tap.
-    init?(rest: [DeskReading], hover: [DeskReading]) {
-        let minimum = 3 * DeskCalibration.sampleCount / 4
-        func fit(_ a: [Double], _ b: [Double], gap: Double) -> (Double, Double)? {
-            guard min(a.count, b.count) >= minimum else { return nil }
-            let low = median(a), high = median(b)
-            let noise = max(median(a.map { abs($0 - low) }), median(b.map { abs($0 - high) }))
-            guard high - low >= max(gap, noise * 4) else { return nil }
-            return (low, high - low)
-        }
-
-        let a = rest.compactMap(\.height).filter(\.isFinite)
-        let b = hover.compactMap(\.height).filter(\.isFinite)
-        if let (low, delta) = fit(a, b, gap: 6), delta <= 45 {
-            source = .depth
-            let surfaces = rest.compactMap { $0.height == nil ? nil : $0.surface }
-            referenceSurface = surfaces.count >= minimum ? median(surfaces) : nil
-            resting = low
-            separation = delta
-            return
-        }
-
-        // Learn the observed direction of the finger lift in the image.
-        // The score describes similarity to the two poses, not millimetres.
-        let p = rest.compactMap(\.pose).filter { simd_length($0).isFinite }
-        let q = hover.compactMap(\.pose).filter { simd_length($0).isFinite }
-        guard min(p.count, q.count) >= minimum else { return nil }
-        let move = SIMD2(median(q.map(\.x)) - median(p.map(\.x)),
-                         median(q.map(\.y)) - median(p.map(\.y)))
-        guard simd_length(move) >= 0.012 else { return nil }
-        let axis = simd_normalize(move)
-        guard let (low, delta) = fit(p.map { simd_dot($0, axis) },
-                                     q.map { simd_dot($0, axis) }, gap: 0.012) else { return nil }
-        source = .pose(direction: axis)
-        referenceSurface = nil
-        resting = low
-        separation = delta
-    }
+    private var confirmations = 0
+    private var lastSeen: TimeInterval?
+    private var lastDepth: TimeInterval?
+    private var armed = false
 
     mutating func resetCount() { count = 0 }
 
-    // Only a witnessed hover -> touch counts. Never infer an edge across
-    // occlusion, a stalled camera or a finger entering the test area.
-    mutating func update(_ reading: DeskReading, time: TimeInterval) {
-        if let last = previousTime, time - last > 0.18 || time <= last {
-            state = .unknown
-            consecutive = 0
-        }
-        previousTime = time
-        let value: Double?
-        let tolerance: Double
-        switch source {
-        case .depth:
-            // A large change in surface height invalidates the resting
-            // reference. Missing desk depth alone needn't lose the finger.
-            if let referenceSurface, let current = reading.surface, abs(current - referenceSurface) > 10 {
-                value = nil
+    mutating func loseContact() {
+        state = .unknown
+        candidate = .unknown
+        confirmations = 0
+        gap = nil
+        armed = false
+        lastDepth = nil
+    }
+
+    mutating func update(_ reading: DeskReading, desk: DeskMap?, time: TimeInterval) {
+        if let p = reading.point {
+            if let prior = point, let lastSeen, time - lastSeen < 0.1,
+               hypot(prior.x - p.x, prior.y - p.y) < 0.12 {
+                point = CGPoint(x: prior.x + (p.x - prior.x) * 0.7, y: prior.y + (p.y - prior.y) * 0.7)
             } else {
-                value = reading.height
+                if let previous = point, hypot(p.x - previous.x, p.y - previous.y) >= 0.20 {
+                    loseContact()
+                }
+                point = p
             }
-            tolerance = 8
-        case .pose(let axis):
-            value = reading.pose.map { simd_dot($0, axis) }
-            tolerance = separation * 0.6
+            lastSeen = time
+        } else {
+            armed = false
+            confirmations = 0
+            if let lastSeen, time - lastSeen > 0.12 { point = nil }
         }
-        guard let value, value.isFinite, value >= resting - tolerance else {
-            state = .unknown
-            difference = nil
-            consecutive = 0
-            return
-        }
-        let delta = value - resting
-        difference = delta
+
+        // Keep the last label across brief holes. Never turn a stale frame
+        // into a hit or count an initial touch as a hover-to-touch edge.
+        if let lastDepth, time - lastDepth > 0.15 || time <= lastDepth { loseContact() }
+        guard reading.point != nil, let desk, let delta = reading.gap(above: desk) else { return }
+        lastDepth = time
+        gap = gap.map { $0 * 0.4 + delta * 0.6 } ?? delta
         let next: State
-        if delta <= separation * 0.30 { next = .touching }
-        else if delta >= separation * 0.55 { next = .hover }
+        if delta <= 3 { next = .touching }
+        else if delta >= 7 { next = .hover }
         else { next = state }
-        consecutive = next == candidate ? consecutive + 1 : 1
+        confirmations = candidate == next ? confirmations + 1 : 1
         candidate = next
-        guard consecutive >= 2, state != next else { return }
-        if state == .hover && next == .touching { count += 1 }
+        guard confirmations >= 2 else { return }
+        if next == .hover {
+            armed = true
+        } else if next == .touching {
+            if armed && state == .hover { count += 1 }
+            armed = false
+        }
         state = next
     }
 }
 
-struct DeskCalibration {
-    enum Step { case rest, hover, test }
-    enum Problem { case missingTips, unclearContact, moved }
-    static let sampleCount = 12
-
-    private(set) var step: Step = .rest
-    private(set) var problem: Problem?
-    private(set) var fingers: [DeskFinger] = []
-    private(set) var collecting = false
-    private var samples: [[DeskReading]] = []
-    var progress: Double { Double(samples.count) / Double(Self.sampleCount) }
-    private var missedSamples = 0
-    private var rest: [[DeskReading]] = []
-    private var referenceGravity: SIMD3<Double>?
-
-    mutating func capture() {
-        guard step != .test, !collecting else { return }
-        problem = nil
-        samples.removeAll()
-        missedSamples = 0
-        collecting = true
-    }
+struct DeskTracker {
+    private(set) var desk: DeskMap?
+    private(set) var fingers = [DeskFinger(), DeskFinger()]
+    private var pending: DeskMap?
+    private var lastMapTime: TimeInterval?
+    private var lastGravity: SIMD3<Double>?
 
     mutating func resetCounts() {
         for i in fingers.indices { fingers[i].resetCount() }
     }
 
-    // Readings are in index / middle order, with empty values on tracking loss.
-    mutating func process(_ readings: [DeskReading], gravity: SIMD3<Double>?, time: TimeInterval) {
-        if let referenceGravity, let gravity, simd_distance(referenceGravity, gravity) > 0.06 {
-            self = DeskCalibration()
-            problem = .moved
-            return
+    // Acquire a new plane automatically at any phone angle. Require two
+    // agreeing maps after movement, preserving the session's hit counts.
+    mutating func process(map: DeskMap?, readings: [DeskReading], gravity: SIMD3<Double>?, time: TimeInterval) {
+        let expired = lastMapTime.map { time - $0 > 0.22 || time <= $0 } ?? false
+        let moved: Bool
+        if let previous = lastGravity, let gravity {
+            moved = simd_distance(previous, gravity) > 0.05
+        } else {
+            moved = false
         }
-        if step == .test {
-            for i in fingers.indices {
-                fingers[i].update(readings.count == 2 ? readings[i] : DeskReading(), time: time)
+        if moved || expired {
+            desk = nil
+            pending = nil
+            for i in fingers.indices { fingers[i].loseContact() }
+        }
+        if let map, let gravity {
+            lastGravity = gravity
+            lastMapTime = time
+            if let previous = desk, map.agrees(with: previous) {
+                desk = map
+                pending = nil
+            } else if let pending, map.agrees(with: pending) {
+                // A single bad fit shouldn't flash a status change. Only
+                // invalidate the previous reference once a replacement wins.
+                for i in fingers.indices { fingers[i].loseContact() }
+                desk = map
+                self.pending = nil
+            } else {
+                if pending != nil { desk = nil }
+                pending = map
             }
-            return
         }
-        guard collecting else { return }
-        guard readings.count == 2, readings.allSatisfy({ $0.height != nil || $0.pose != nil }) else {
-            missedSamples += 1
-            if missedSamples >= 8 {
-                collecting = false
-                samples.removeAll()
-                problem = .missingTips
-            }
-            return
+        let current = map != nil && pending == nil && gravity != nil ? desk : nil
+        for i in fingers.indices {
+            let reading = readings.count == 2 ? readings[i] : DeskReading()
+            fingers[i].update(reading, desk: current, time: time)
         }
-        if step == .rest && samples.isEmpty { referenceGravity = gravity }
-        samples.append(readings)
-        guard samples.count == Self.sampleCount else { return }
-
-        collecting = false
-        defer { samples.removeAll() }
-        if step == .rest {
-            rest = samples
-            step = .hover
-            return
-        }
-        let calibrated = (0..<2).compactMap { i in
-            DeskFinger(rest: rest.map { $0[i] }, hover: samples.map { $0[i] })
-        }
-        guard calibrated.count == 2 else {
-            problem = .unclearContact
-            return
-        }
-        fingers = calibrated
-        step = .test
     }
 }

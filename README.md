@@ -60,16 +60,18 @@ A free Xcode Personal Team works. Run `scripts/install.sh --iphone` from the sam
 
 On an iPhone with a front TrueDepth camera, open **Settings & Help → Input → Camera Trackpad Test**. This local test works without pairing, saves no images and sends no pointer actions.
 
-1. Stand the phone upright on a level desk with the screen facing you. Tap **Start Camera**. Move your hand away from the base until the fingertips are visible in the preview. Try landscape to lower the lens. If the phone leans too far back, the entire desk may fall outside the view.
-2. Rest your palm on the desk with your index and middle fingers slightly apart. When both markers appear, tap **Record Touch** with your other hand. Hold still until the progress bar fills.
-3. Keep your palm down and lift just those two fingers 1–2 cm. Tap **Record Hover** and hold. If tracking is missing, move your hand a little farther away so the camera sees your fingertips and knuckles.
-4. Slide both resting fingers toward the phone and back. Look for a steady **Touch**. Clear the counters, hover for ten seconds, then tap ten times with one finger while keeping the other raised. Repeat with the other finger, then both together. Note missed or extra hits and any **Unknown** readings.
+Tap **Start Camera**. Keep your index or middle finger and a patch of level desk in the frame. Green dots mark the detected desk. The app finds it automatically and follows changes in phone angle. If the camera cannot see the area near the base, slide your hand farther away or rotate the phone into landscape.
 
-The app chooses the widest vertical view available with TrueDepth for the current orientation. Green dots show where the live depth map detects a level surface. This guide is optional. You can record both poses even without a detected desk.
+| View | What it shows |
+| --- | --- |
+| **Video** | The front camera with fingertip markers |
+| **Depth** | TrueDepth distances from the lens. Amber is near, teal is intermediate, indigo is far and black indicates missing or out-of-range readings. |
+| **Overlay** | The depth colors over the video |
+| **Both** | Video and depth in separate panes |
 
-Each finger gets a separate calibration. **Depth** estimates lift from rest in millimetres using fingertip depth and the phone’s tilt in portrait or landscape. When the desk is visible, the app uses its height to reject depth samples that landed on the desk. **Pose estimate** uses fingertip motion relative to the knuckle when depth is unreliable during calibration. It reports a percentage of the calibrated lift. Changing your hand angle or lifting your entire hand can fool this estimate. Neither mode directly senses physical contact.
+**Gap** estimates the distance between the finger pad and the desk. The app uses the depth map, phone tilt and an estimate of fingertip thickness. Vision locates each fingertip. Contact detection needs reliable depth on both the finger and the desk. Finger shape, occlusion and depth noise can affect the result, especially for very low hovers.
 
-A hit requires a visible change from hover to touch. Losing the selected signal makes the reading unknown. Recalibrate if you move the phone or change your hand position. Stopping clears calibration.
+To test it, slide your fingers while resting them on the desk, then lift them. Check that touch and hover stay steady. Tap **Clear Hits**, hover for ten seconds and check for accidental hits. Try ten taps per finger and ten simultaneous taps. A hit counts on a confirmed hover-to-touch transition. Brief gaps keep the last status visible. Longer tracking loss shows **Unknown**. Try moving the phone to another angle and repeat.
 
 ## Voice
 

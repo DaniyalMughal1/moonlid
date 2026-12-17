@@ -23,7 +23,7 @@ explicitly turn them on.
 
 - Pairing keys, in each app's keychain items. Remove a device in the app to revoke it.
 - Settings, in each app's preferences.
-- The optional Camera Trackpad Test processes front-camera video, fingertip depth, hand positions and phone tilt on the iPhone. It keeps calibration in memory only while the test runs. No camera data is saved or sent to the Mac.
+- The optional Camera Trackpad Test processes front-camera video, depth maps, fingertip positions and phone tilt on the iPhone. It keeps the estimated desk surface and hit counts in memory during the test. No camera data is saved or sent to the Mac.
 - Diagnostic logs on the Mac (`~/Library/Logs/Moonlid*/`) and in the iPhone app's container.
   They hold connection events and counts, never screen content, typed text or speech.
 

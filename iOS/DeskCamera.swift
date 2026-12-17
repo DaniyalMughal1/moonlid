@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreImage
 import CoreMotion
@@ -6,11 +7,11 @@ import Vision
 
 struct DeskFrame: Sendable {
     let image: CGImage
+    let depthImage: CGImage?
     let tips: [CGPoint?]
-    let readings: [DeskReading]
     let desk: DeskMap?
     let verticalFOV: Int
-    let calibration: DeskCalibration
+    let fingers: [DeskFinger]
     let timestamp: TimeInterval
 }
 
@@ -18,7 +19,7 @@ struct DeskFrame: Sendable {
 // lives on one queue. Only the newest processed frame crosses to SwiftUI.
 final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unchecked Sendable {
     enum Failure: Error { case unsupported, unavailable }
-    enum Action { case measure, reset, clearCounts }
+    enum Action { case clearCounts }
 
     private let queue = DispatchQueue(label: "moonlid.desk.camera", qos: .userInitiated)
     private let context = CIContext(options: [.cacheIntermediates: false])
@@ -30,7 +31,8 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
     private let depth = AVCaptureDepthDataOutput()
     private let session = AVCaptureSession()
     private var synchronizer: AVCaptureDataOutputSynchronizer?
-    private var calibration = DeskCalibration()
+    private var tracker = DeskTracker()
+    private var depthPreview: (image: CGImage, time: TimeInterval)?
     private var projection: DeskProjection?
     private var fieldOfView: Double = 0
     private var invertedHand = false
@@ -54,21 +56,20 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
         return stream.stream
     }
 
-    func stop() {
+    func stop(completion: (@Sendable () -> Void)? = nil) {
         queue.async {
             self.motion.stopDeviceMotionUpdates()
             self.synchronizer?.setDelegate(nil, queue: nil)
             self.session.stopRunning()
             self.stream.continuation.finish()
+            completion?()
         }
     }
 
     func perform(_ action: Action) {
         queue.async {
             switch action {
-            case .measure: self.calibration.capture()
-            case .reset: self.calibration = DeskCalibration()
-            case .clearCounts: self.calibration.resetCounts()
+            case .clearCounts: self.tracker.resetCounts()
             }
         }
     }
@@ -209,65 +210,73 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
                 return [pad(hand, .indexTip, .indexDIP, .indexMCP, inverted),
                         pad(hand, .middleTip, .middleDIP, .middleMCP, inverted)]
             }
-            guard var pads = try? detect(inverted: invertedHand) else { return }
+            var pads = (try? detect(inverted: invertedHand)) ?? [Pad(), Pad()]
             if pads.allSatisfy({ $0.points.isEmpty }),
                let other = try? detect(inverted: !invertedHand), other.contains(where: { !$0.points.isEmpty }) {
                 invertedHand.toggle()
                 pads = other
             }
-            let tips = pads.map { $0.points.isEmpty ? nil : $0.points[1] }
             let time = CMTimeGetSeconds(rgb.sampleBuffer.presentationTimeStamp)
             let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
             let gravity = motion.deviceMotion.map {
                 axes.orientedGravity(SIMD3($0.gravity.x, $0.gravity.y, $0.gravity.z))
             }
-            var readings = pads.map { pad -> DeskReading in
-                guard let base = pad.base, !pad.points.isEmpty else { return DeskReading() }
-                return DeskReading(pose: DeskReading.pose(tip: pad.points[1], base: base, size: size))
-            }
-            // Video drives the preview and pose calibration even on frames
-            // where TrueDepth returns no matching data.
+            var readings = pads.map { DeskReading(point: $0.points.isEmpty ? nil : $0.points[1]) }
+            // Video and depth can run at different rates. Hold the last
+            // preview briefly, but never pass old measurements to the tracker.
             var desk: DeskMap?
-            if let gravity,
-               let map = collection.synchronizedData(for: depth) as? AVCaptureSynchronizedDepthData,
+            if let map = collection.synchronizedData(for: depth) as? AVCaptureSynchronizedDepthData,
                !map.depthDataWasDropped {
-                desk = addHeights(to: &readings, pads: pads, data: map.depthData, gravity: gravity)
+                desk = processDepth(map.depthData, pads: pads, readings: &readings, gravity: gravity, time: time)
             }
-            calibration.process(readings, gravity: gravity, time: time)
+            if let preview = depthPreview, !(0...0.12).contains(time - preview.time) {
+                depthPreview = nil
+            }
+            tracker.process(map: desk, readings: readings, gravity: gravity, time: time)
             // Wide formats may be several megapixels. Keep the full view
             // but avoid rendering more pixels than the preview can show.
             let scale = min(1, 960 / max(size.width, size.height))
             let source = CIImage(cvPixelBuffer: pixels).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             guard let image = context.createCGImage(source, from: source.extent) else { return }
-            stream.continuation.yield(DeskFrame(image: image, tips: tips, readings: readings,
-                                               desk: desk, verticalFOV: verticalFOV,
-                                               calibration: calibration, timestamp: CACurrentMediaTime()))
+            stream.continuation.yield(DeskFrame(image: image, depthImage: depthPreview?.image,
+                                               tips: tracker.fingers.map(\.point), desk: tracker.desk,
+                                               verticalFOV: verticalFOV, fingers: tracker.fingers,
+                                               timestamp: CACurrentMediaTime()))
         }
     }
 
-    private func addHeights(to readings: inout [DeskReading], pads: [Pad], data: AVDepthData,
-                            gravity: SIMD3<Double>) -> DeskMap? {
+    private func processDepth(_ data: AVDepthData, pads: [Pad], readings: inout [DeskReading],
+                              gravity: SIMD3<Double>?, time: TimeInterval) -> DeskMap? {
         let buffer = data.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
         guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
         let values = base.assumingMemoryBound(to: Float.self)
-        let stride = CVPixelBufferGetBytesPerRow(buffer) / MemoryLayout<Float>.stride
+        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        let stride = rowBytes / MemoryLayout<Float>.stride
         let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
-        // A median patch rejects depth holes and stray edge pixels.
-        func depthMM(_ point: CGPoint) -> Double? {
-            let x = Int(point.x * CGFloat(width)), y = Int(point.y * CGFloat(height))
-            guard x > 0, x < width - 1, y > 0, y < height - 1 else { return nil }
+        if let image = Self.renderDepth(base, width: width, height: height, rowBytes: rowBytes) {
+            depthPreview = (image, time)
+        }
+        guard let gravity else { return nil }
+        // A median patch rejects depth holes. Use the four nearest pixel
+        // centers for fingertips to avoid washing narrow edges into the desk.
+        func depthMM(_ point: CGPoint, side: Int) -> Double? {
+            guard (0...1).contains(point.x), (0...1).contains(point.y) else { return nil }
+            let offset = CGFloat(side - 1) * 0.5
+            let x = Int(floor(point.x * CGFloat(width) - offset))
+            let y = Int(floor(point.y * CGFloat(height) - offset))
+            guard x >= 0, x + side <= width, y >= 0, y + side <= height else { return nil }
             var samples = [Float]()
-            for row in (y-1)...(y+1) {
-                for col in (x-1)...(x+1) {
+            for row in y..<(y + side) {
+                for col in x..<(x + side) {
                     let value = values[row * stride + col]
                     if value.isFinite && value > 0 { samples.append(value) }
                 }
             }
-            guard samples.count >= 5 else { return nil }
+            guard samples.count * 2 >= side * side else { return nil }
             samples.sort()
-            return Double(samples[samples.count / 2]) * 1000
+            return Double(samples[(samples.count - 1) / 2]) * 1000
         }
         let geometry = projection(for: data, width: width, height: height)
         projection = geometry
@@ -277,15 +286,51 @@ final class DeskCamera: NSObject, AVCaptureDataOutputSynchronizerDelegate, @unch
             if let base = pad.base { hand = hand.union(CGRect(origin: base, size: .zero)) }
         }
         let desk = DeskMap(projection: geometry, gravity: gravity,
-                           excluding: hand.insetBy(dx: -0.08, dy: -0.05), depth: depthMM)
+                           excluding: hand.insetBy(dx: -0.08, dy: -0.05)) { depthMM($0, side: 3) }
         for i in pads.indices {
-            let heights = pads[i].points.compactMap { point -> Double? in
-                guard let z = depthMM(point) else { return nil }
-                return DeskReading.height(at: point, depth: z, projection: geometry, gravity: gravity)
+            readings[i].measure(pad: pads[i].points, projection: geometry, gravity: gravity) {
+                depthMM($0, side: 2)
             }
-            readings[i].measure(heights: heights, desk: desk)
         }
         return desk
+    }
+
+    // Fixed distances keep the same object the same color as hands move.
+    // TrueDepth holes and points outside the test range are black.
+    private static let depthPalette: CGColorSpace? = {
+        let near = SIMD3<Double>(255, 215, 92)  // 15 cm
+        let mid = SIMD3<Double>(38, 204, 208)   // 45 cm
+        let far = SIMD3<Double>(51, 59, 144)    // 100 cm
+        var table = [UInt8](repeating: 0, count: 256 * 3)
+        for index in 1..<255 {
+            let cm = Double(index) * 150 / 255
+            let color = cm < 45
+                ? near + (mid - near) * max(0, (cm - 15) / 30)
+                : mid + (far - mid) * min(1, (cm - 45) / 55)
+            for channel in 0..<3 { table[index * 3 + channel] = UInt8(color[channel].rounded()) }
+        }
+        return CGColorSpace(indexedBaseSpace: CGColorSpaceCreateDeviceRGB(), last: 255, colorTable: table)
+    }()
+
+    private static func renderDepth(_ base: UnsafeMutableRawPointer, width: Int, height: Int,
+                                    rowBytes: Int) -> CGImage? {
+        guard let depthPalette else { return nil }
+        var input = vImage_Buffer(data: base, height: vImagePixelCount(height),
+                                  width: vImagePixelCount(width), rowBytes: rowBytes)
+        var pixels = Data(count: width * height)
+        let valid = pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
+            var output = vImage_Buffer(data: bytes.baseAddress, height: input.height,
+                                       width: input.width, rowBytes: width)
+            let flags = vImage_Flags(kvImageNoFlags)
+            guard vImageConvert_PlanarFtoPlanar8(&input, &output, 1.5, 0, flags) == kvImageNoError else { return false }
+            var histogram = [vImagePixelCount](repeating: 0, count: 256)
+            guard vImageHistogramCalculation_Planar8(&output, &histogram, flags) == kvImageNoError else { return false }
+            return histogram[0] + histogram[255] < input.width * input.height
+        }
+        guard valid, let provider = CGDataProvider(data: pixels as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+                       space: depthPalette, bitmapInfo: [], provider: provider, decode: nil,
+                       shouldInterpolate: false, intent: .defaultIntent)
     }
 
     private struct Pad {
