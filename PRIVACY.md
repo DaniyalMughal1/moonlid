@@ -29,6 +29,7 @@ explicitly turn them on.
 
 - Pairing keys, in each app's keychain items. Remove a device in the app to revoke it.
 - Settings, in each app's preferences.
+- The optional Camera Trackpad Test processes front-camera video, depth maps, fingertip positions and phone tilt on the iPhone. It keeps the estimated desk surface and hit counts in memory during the test. No camera data is saved or sent to the Mac.
 - Diagnostic logs on the Mac (`~/Library/Logs/Moonlid*/`) and in the iPhone app's container.
   They hold connection events and counts, never screen content, typed text or speech.
 
@@ -37,7 +38,7 @@ explicitly turn them on.
 - **Mac**: Screen & System Audio Recording (to stream), Accessibility (for input you allow),
   Speech Recognition (on-device transcription for Freefall), and your administrator password
   only if you turn on *Stay Awake with Lid Closed*.
-- **iPhone**: Local Network (to find your Mac), Microphone (only for Talk), and Face ID or your
+- **iPhone**: Local Network (to find your Mac), Camera and device motion (only for Camera Trackpad Test), Microphone (only for Talk), and Face ID or your
   passcode to confirm a new pairing.
 
 Questions or concerns: open an issue at https://github.com/DaniyalMughal1/moonlid, or for a
