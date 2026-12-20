@@ -8,10 +8,34 @@ Start with the [installation instructions](../../README.md#install-with-your-cod
 - Xcode 27.1 or later, XcodeGen, an Apple account in Xcode, and a USB data cable.
 - For Skydive, enable it in ChatGPT on the Mac. Live speech uses [BlackHole 2ch](https://existential.audio/blackhole/) and AirPods connected to the iPhone.
 - Apple silicon: the Mac apps build for arm64 only.
+- For local previews, add the Freefall runtime and [Ollama](https://ollama.com/) with a vision model.
 
 ## 2. Build
 
 Keep the source outside iCloud Drive. Run `scripts/install.sh --check` from the repository folder to inspect your setup. The installer keeps signing settings in an ignored local file.
+
+### Optional Freefall runtime
+
+From the Moonlid source folder, use a separate, clean checkout of [Freefall](https://github.com/walidboulanouar/freefall). Its packager needs Swift and Python 3.11 or later. The helper verifies the pinned revision before building.
+
+```sh
+git clone https://github.com/walidboulanouar/freefall.git ../moonlid-freefall
+git -C ../moonlid-freefall checkout --detach a6bd2ef7f8ec3f9546e16b10a73d0e1864678286
+scripts/bundle-freefall.sh ../moonlid-freefall
+scripts/install.sh --mac
+```
+
+The next Mac build embeds the runtime. Install Ollama separately and select a model under **Settings → System → Freefall**. Skip this section for Manual Desktop or Skydive.
+
+### Optional OpenDive build (Mac only)
+
+The standard build has no OpenDive code, no Gemini key use and no network fetch for it. To build the Mac app with OpenDive's engine linked in:
+
+```sh
+BUNDLE_ID_PREFIX=com.yourname.moonlid xcodegen generate --spec project-opendive.yml
+```
+
+That writes `MoonlidOpenDive.xcodeproj` and fetches OpenDive at the one revision pinned in `Integrations/AgentPicker/Bridge/Package.swift`. Even in this build, OpenDive's real actions stay off: see [OpenDive](#opendive-optional-real-actions-off) below. The iPhone app never includes it.
 
 ## 3. First run (lid open, on power)
 
@@ -345,11 +369,17 @@ path, model or address.
 | **Skydive** | in ChatGPT on this Mac | The tray as above: shortcut, Insert/Submit, Stop on Skydive's own button, voice through the virtual microphone. Offered once you tick *Skydive is set up in ChatGPT on this Mac*. |
 | **Manual desktop** | nowhere | No agent: you drive the Mac. |
 
+| **Freefall (preview)** | on this Mac, with a local model | **Send to Freefall** with a reviewed request, **Stop**, and hold-to-talk transcribed on the Mac. No account, key or cloud service. |
+| **OpenDive** | Google's Gemini (cloud) | Optional Mac build only, and its real actions are off (below). Try the offline demo in the picker. |
+| **Agents you add** | wherever that program runs | Send and Stop, if its profile maps them. |
+| **Apps you add** | in that app | **Open** brings the app forward; you use it yourself. |
 **Choosing.** Mac: **Getting Started ▸ Choose how you work ▸ Choose…** (shown
 after Screen Recording is allowed; pairing and using the Mac by hand never
 wait for it), or Settings ▸ System ▸ **Agent ▸ Choose Agent…**. The picker
-shows Skydive and Just my Mac, and for each the next thing to set up with one
-button. Opening the picker starts nothing. iPhone: the agent menu at the top of the tray (Control mode, with
+shows Skydive, Freefall, OpenDive and Just my Mac, with **Add another agent**
+under Advanced, and for each the next thing to set up with one button.
+Opening the picker starts nothing: no listener, model, server or Google
+connection. iPhone: the agent menu at the top of the tray (Control mode, with
 the Mac's input allowed); it lists only what the Mac it's connected to
 offers, so two Macs can each keep their own choice. Each Mac remembers its
 choice; existing setups keep theirs after an update, and nobody is asked
@@ -366,6 +396,97 @@ mutes speech. Nothing resumes by itself. Keeping the Mac available doesn't
 let a task continue.
 
 ## 6. Recovery
+
+**Freefall setup** (Settings ▸ System ▸ Freefall):
+
+1. Freefall is built in (section 2). For development only, **Use a Freefall
+   Checkout…** runs a reviewed checkout instead when the app has no built-in
+   copy. The app refuses one without its `.venv` and executor.
+2. **Model server**: *Ollama already on this Mac* uses yours at
+   `127.0.0.1:11434` exactly as it's configured. *Private server started by
+   this app* runs your installed `ollama` on `127.0.0.1:11435` with
+   `OLLAMA_NO_CLOUD=1` and its own model folder, so your server and its
+   settings aren't touched.
+3. **Download qwen3-vl:4b…** shows the size (about 3.3 GB), where it goes and
+   the free space it needs, and asks first. Wait until any large install (such
+   as Xcode) has finished. You can cancel, and **Remove** deletes a model. Or
+   pick any image-capable model you already have, or **Use Demo Instead** (a
+   scripted dry run with no model).
+
+4. Allow **Speech Recognition** if you want to talk to Freefall. Speech is
+   recognized on this Mac only; if this Mac can't do that for your language,
+   voice is refused rather than sent to a server.
+5. Use **Dry run** to see what the local model proposes. This preview leaves your desktop unchanged.
+
+The first time Freefall's executor runs, macOS asks for **Screen & System
+Audio Recording** and **Accessibility** for it. Answer those prompts yourself.
+
+While Freefall is selected and a phone is connected, the Mac runs three of
+Freefall's own programs as you: its service on a random `127.0.0.1` port (no
+other machine can reach it), its executor, and its MCP bridge, all with a
+private home folder under your temporary folder and no keys. Deselecting
+Freefall or quitting the app stops all three. Because the executor runs inside
+Moonlid, macOS may treat it as Moonlid for Screen Recording and
+Accessibility; it acts only while Freefall is selected, and only in Live
+mode.
+
+**Approvals.** When Freefall wants to do something it asks about first (a
+send, a delete, a risky key or click), the tray on the phone and Settings ▸
+System ▸ Agents on the Mac show what it wants to do, with **Approve** and
+**Reject**. The executor never sees the request, so nothing answers it but
+you. Freefall gives you 60 seconds and treats no answer as **no**; Skydive
+Remote stops offering it 2 seconds before that. Stopping the task, locking
+the Mac, losing control or quitting answers **no** to anything still open. A
+phone without control of the Mac can only Reject.
+Freefall's own Control–Space hotkey belongs to its overlay app, which this
+setup doesn't run; if you also run Freefall.app, it and Skydive both want
+Control–Space, so give one of them another shortcut.
+
+**Talking to Freefall.** Hold to talk on the phone (hands-free is off for
+this). When you let go, the Mac turns it into text and puts it in the compose
+field. Read it, fix it, then **Send to Freefall**.
+
+**Adding an agent** (Settings ▸ System ▸ Other Agents). An agent is a local
+program that speaks MCP over stdio. You need:
+
+- a profile that maps its tools, like `SkydiveKit/Examples/fixture.local.json`
+  (start, status, stop; anything else is never called), and
+- the program itself, plus any fixed arguments.
+
+**Add Agent…** asks for both. The app records the program's SHA-256 (and any
+file arguments'); if the program changes, the agent is disabled until you add
+it again. It starts with a minimal environment (no keys) and is checked
+against its profile each time it starts: a missing or changed tool turns that
+action off. **Add App…** registers an app the phone can bring forward. Both
+appear on the phone without updating the iPhone app. To try the mechanism,
+build `skydive-fixture-agent` (`swift build --product skydive-fixture-agent`
+in `SkydiveKit`) and add it with the example profile.
+
+### OpenDive (optional, real actions off)
+
+OpenDive is an agent that runs on Google's Gemini: it would send your typed
+task and screenshots of the Mac to Google, click and type on the real
+desktop, and Google may charge your API account. It isn't covered by
+Freefall's on-this-Mac promise.
+
+- **Standard build:** the picker offers only the **offline demo**: a
+  simulated request, approval and stop with a fake engine. No key, permission
+  or network is used and nothing happens on the Mac.
+- **Optional build** (section 2): the picker also shows **Review what
+  OpenDive shares** and the permissions. It doesn't ask for a Gemini key yet,
+  because nothing could use one; when it does, the key goes into one Keychain
+  item of Moonlid's own (this Mac only, never synced, logged or sent to the
+  phone), and **Remove Gemini Key** deletes it. **Turn On** stays
+  unavailable, labelled *Not verified yet*: Moonlid doesn't run OpenDive's real
+  actions until a supervised run on a Mac has shown that it acts only in the
+  app and display you sent from, its screenshots cover only what you chose,
+  its input stays within what you allowed, **Stop** cancels everything queued,
+  what reaches Google matches what Moonlid tells you, and held keys are
+  released when it stops. Nothing is sent to Google until then.
+
+When it is turned on in a later version, speech still goes through Moonlid's
+on-Mac transcription, your edit, and an explicit **Send to OpenDive**: no
+audio upload, no continuous listening and no change of the Mac's input.
 
 ### Turn sleep back on
 
@@ -512,8 +633,16 @@ switches to a different Mac.
 
 - **iPhone permissions**: Settings ▸ Privacy & Security ▸ Microphone and Local
   Network: turn the app off, or delete the app.
-- **Speech Recognition** (Dictate text) can be turned off in System Settings ▸
-  Privacy & Security ▸ Speech Recognition.
+- **Agents**: Settings ▸ System ▸ Other Agents ▸ **Remove**. The list is
+  `~/Library/Application Support/<bundle id>/Agents/registrations.json`.
+- **Freefall**: choose another agent (its programs stop), **Forget Checkout**,
+  and **Remove** any model you downloaded. Deleting the app removes its
+  built-in Freefall; `~/Library/Caches/SkydiveRemote/freefall-bundle` is only
+  needed to build it again. A model you downloaded into your own Ollama
+  (`ollama rm qwen3-vl:4b`, `ollama rm qwen3-vl:4b-instruct`) stays until you remove it. The private model server keeps its
+  models in `~/Library/Application Support/<bundle id>/Models/`; delete that
+  folder to remove them all. Speech Recognition can be turned off in System
+  Settings ▸ Privacy & Security ▸ Speech Recognition.
 - **BlackHole**: follow its uninstall instructions, or `brew uninstall
   blackhole-2ch` if you installed it that way.
 - **App data**: `~/Library/Application Support/SkydiveRemote/` holds the
@@ -530,7 +659,7 @@ switches to a different Mac.
 | Shared receiver | hooks in `Shared/StreamReceiver.swift`, `Shared/ReceiverUISink.swift` |
 | iPhone app | `iOS/SkydivePhoneHost.swift`, `iOS/SkydiveTrayLauncher.swift`; hooks in `iOS/OpenSidecarPhoneApp.swift`, `iOS/ReceiverPictureInPictureController.swift` |
 | Project | `project.yml` (SkydiveKit, the helper target and its launchd plist, iPhone microphone string, your bundle IDs, no update feed), `generate.sh` |
-| Agents | `SkydiveKit/Sources/SkydiveCore/Agents/` (registry, coordinator, wire messages, the phone's view), `Mac/SkydiveAgentHost.swift`, `Mac/SkydiveAgentSettingsView.swift`, `SkydiveKit/Sources/SkydiveMac/OnDeviceTranscriber.swift` |
+| Agents | `SkydiveKit/Sources/SkydiveCore/Agents/` (registry, coordinator, wire messages, the phone's view), `SkydiveKit/Sources/SkydiveAgents/` (MCP client, profiles, registered programs, local models, Freefall), `SkydiveKit/Sources/SkydiveAgentFixture/` and `skydive-fixture-agent`, `SkydiveKit/Examples/fixture.local.json`, `Mac/SkydiveAgentHost.swift`, `Mac/SkydiveAgentSettingsView.swift`, `SkydiveKit/Sources/SkydiveMac/OnDeviceTranscriber.swift` |
 | Tools | `tools/skydive-typecheck/` |
 
 On the wire, the fork adds two message types (`skydive`, `skydiveMic`) that

@@ -1,12 +1,15 @@
 // Moonlid (GPL-3.0): the agent picker on the Mac. It keeps no selection of
 // its own: the agent host's coordinator is the source of truth, and the
-// picker's inputs are rebuilt from it and from the live-speech and Talk
-// settings whenever they change. Showing the picker starts nothing.
+// picker's inputs are rebuilt from it and from the live-speech, Talk, Freefall
+// and OpenDive settings whenever they change. Showing the picker starts
+// nothing: no listener, model, server or provider connection.
 
 import AgentPickerCore
+import AgentPickerMac
 import AgentPickerUI
 import AppKit
 import Combine
+import SkydiveAgents
 import SkydiveCore
 import SkydiveMac
 import SwiftUI
@@ -14,10 +17,12 @@ import SwiftUI
 @MainActor
 final class AgentPickerHost: ObservableObject {
     enum Sheet: Identifiable {
-        case pairedTest(TalkProfile)
+        case openDiveSharing, openDiveKey, pairedTest(TalkProfile)
 
         var id: String {
             switch self {
+            case .openDiveSharing: "sharing"
+            case .openDiveKey: "key"
             case .pairedTest(let profile): "test.\(profile.id)"
             }
         }
@@ -27,6 +32,7 @@ final class AgentPickerHost: ObservableObject {
     enum Destination { case system }
 
     @Published var sheet: Sheet?
+    @Published var confirmRemoveKey = false
     /// The last check's or mute's result, in plain words.
     @Published private(set) var note: String?
     @Published private(set) var busy = false
@@ -65,7 +71,7 @@ final class AgentPickerHost: ObservableObject {
     }
 
     /// While the picker is open: re-read what can change outside Moonlid (ChatGPT
-    /// running, Skydive's microphone, Accessibility). Core Audio and process lists only.
+    /// running, Skydive's microphone, permissions). Core Audio and process lists only.
     func appeared() {
         refresh()
         Task { await agents.refresh() }
@@ -88,6 +94,9 @@ final class AgentPickerHost: ObservableObject {
         let agents = host.agents
         let coordinator = agents.coordinator
         let accessibility = AXIsProcessTrusted()
+        var missing: [PrivacyPermission] = []
+        if !accessibility { missing.append(.accessibility) }
+        if !CGPreflightScreenCaptureAccess() { missing.append(.screenRecording) }
         let stopUnconfirmed: String? = if case .stopUnconfirmed(let why, _) = coordinator.phase { why } else { nil }
         let chatGPTInstalled = SkydiveAgentHost.chatGPTBundleIDs.contains {
             NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
@@ -98,7 +107,23 @@ final class AgentPickerHost: ObservableObject {
             readiness: coordinator.readiness,
             skydive: SkydiveSetupReport(chatGPTInstalled: chatGPTInstalled, ownerConfirmed: agents.skydiveConfirmed,
                                         voice: host.skydiveVoiceReport(accessibility: accessibility)),
+            freefall: freefallReport(agents),
+            openDive: OpenDiveSetupReport(
+                availability: agents.openDiveAvailability, enabledOnMac: agents.openDive.enabled,
+                sharingAccepted: agents.openDive.consent?.covers(model: OpenDiveBuild.model, scope: agents.openDive.shareScope) == true,
+                hasKey: agents.openDiveHasKey, missingPermissions: missing, demoTried: agents.openDiveDemoTried,
+                readiness: coordinator.readiness[.openDive], model: OpenDiveBuild.model),
             stopUnconfirmed: stopUnconfirmed)
+    }
+
+    private static func freefallReport(_ agents: SkydiveAgentHost) -> FreefallSetupReport {
+        let installation = agents.freefallInstallation
+        let origin: FreefallSetupReport.Runtime = installation?.origin == "Development checkout" ? .checkout : .builtIn
+        let models = agents.installedModels.map { FreefallModelFact($0, capabilities: agents.modelCapabilities[$0.name] ?? []) }
+        return FreefallSetupReporter.report(
+            origin: origin, installationProblems: installation?.problems(), serverVersion: agents.serverVersion,
+            managedRunning: agents.managedRunning, settings: agents.freefall, models: models,
+            readiness: agents.coordinator.readiness[.freefall] ?? .checking)
     }
 
     // MARK: Actions
@@ -128,7 +153,7 @@ final class AgentPickerHost: ObservableObject {
             sheet = .pairedTest(profile)
         case .getBlackHole:
             if let url = URL(string: "https://existential.audio/blackhole/") { NSWorkspace.shared.open(url) }
-        case .openVoiceSettings:
+        case .openVoiceSettings, .openFreefallSettings, .addAgentProfile:
             navigate(.system)
         case .addSkydiveTalk:
             host.setUpSkydiveTalk()
@@ -145,6 +170,22 @@ final class AgentPickerHost: ObservableObject {
             }
         case .openPrivacySettings(let permission):
             PermissionMonitor.openPrivacyPane(permission == .accessibility ? "Privacy_Accessibility" : "Privacy_ScreenCapture")
+        case .tryOpenDiveDemo:
+            agents.noteOpenDiveDemoTried()
+            controller.show(.openDiveDemo)
+        case .reviewOpenDiveSharing:
+            sheet = .openDiveSharing
+        case .addOpenDiveKey:
+            sheet = .openDiveKey
+        case .removeOpenDiveKey:
+            confirmRemoveKey = true
+        case .enableOpenDive:
+            Task { await agents.enableOpenDive() }
+        case .openApp(let id):
+            Task { _ = await agents.handle(.openApp(agent: id, generation: agents.coordinator.generation, requestID: UUID()),
+                                           mayControl: true) }
+        case .addApp:
+            agents.addApp()
         case .confirmStopped:
             Task { await agents.confirmStopped() }
         case .refresh:
@@ -153,6 +194,13 @@ final class AgentPickerHost: ObservableObject {
             break // the controller handles these
         }
         refresh()
+    }
+
+    func removeKey() {
+        Task {
+            await agents.removeOpenDiveKey()
+            note = agents.openDiveHasKey ? nil : "The Gemini key was removed from this Mac."
+        }
     }
 }
 

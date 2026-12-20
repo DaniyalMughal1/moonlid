@@ -59,7 +59,7 @@ A free Xcode Personal Team works. Its iPhone install lasts seven days: the iPhon
 1. Open Moonlid on both devices. **Getting Started** on the Mac's Overview lists only the steps left. Allow screen recording on the Mac and local network access on the iPhone.
    To pair, click **Pair New Device** on the Mac. On the iPhone, tap **Add Mac** and choose the name the Mac shows. The Mac offers pairing for two minutes, under a random name that's all others on the Wi-Fi can see. Confirm only if the codes match on both screens. A cable works too: plug the iPhone in and check the codes.
 2. Choose **Mirror** to see your Mac desktop. To interact, grant Moonlid Accessibility access on the Mac, allow input for this phone, then tap **Request Control** on the iPhone.
-3. Open the agent tray. **Manual desktop** gives you direct control. Choose **Skydive** if it's set up in ChatGPT on your Mac.
+3. Open the agent tray. **Manual desktop** gives you direct control. Choose **Skydive** if it's set up in ChatGPT on your Mac. With [Freefall](docs/guides/SKYDIVE_SETUP.md#agents) and Ollama, a local model previews actions without executing them.
 
 ## Away from Wi-Fi
 

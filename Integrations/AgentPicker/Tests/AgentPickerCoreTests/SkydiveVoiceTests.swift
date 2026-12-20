@@ -14,7 +14,10 @@ private func inputs(_ voice: SkydiveVoiceReport?, confirmed: Bool = true, instal
                  registered: [AgentDescriptor(id: .skydive, label: "Skydive", kind: .skydive, location: .thisMac,
                                               capabilities: [.onScreenPanel, .shortcut, .voiceVirtualMic])],
                  readiness: [.skydive: .ready],
-                 skydive: SkydiveSetupReport(chatGPTInstalled: installed, ownerConfirmed: confirmed, voice: voice))
+                 skydive: SkydiveSetupReport(chatGPTInstalled: installed, ownerConfirmed: confirmed, voice: voice),
+                 freefall: FreefallSetupReport(runtime: .builtIn, server: .notFound, model: .none, readiness: .needsSetup("Needs model"),
+                                               liveRefusal: nil),
+                 openDive: OpenDiveSetupReport(availability: .demoOnly("Not in this build")))
 }
 
 private func skydive(_ voice: SkydiveVoiceReport?, confirmed: Bool = true) throws -> SetupChecklist {
@@ -108,5 +111,47 @@ struct SkydiveVoiceTests {
                 #expect(!words.contains(forbidden), "\(forbidden)")
             }
         }
+    }
+}
+
+@Suite("OpenDive · built in but not verified")
+struct OpenDiveVerificationTests {
+    private func openDive(_ report: OpenDiveSetupReport) throws -> SetupChecklist {
+        var value = inputs(nil)
+        value.openDive = report
+        return try #require(AgentChoicePresenter.checklist(for: .openDive, value))
+    }
+
+    @Test func setupCanBeDoneButTurningOnCant() throws {
+        let why = "Real actions stay off until focus, capture scope and input release are proven on this Mac."
+        let list = try openDive(OpenDiveSetupReport(availability: .awaitingVerification(why), sharingAccepted: true, hasKey: true,
+                                                     missingPermissions: []))
+        let enable = try #require(list.steps.first { $0.id == "opendive.enable" })
+        #expect(enable.state == .blocked)
+        #expect(enable.action == nil)
+        #expect(enable.detail == why)
+        #expect(list.primary == nil)
+        #expect(list.status == ChoiceStatus("Not verified yet · real actions off", .blocked))
+        #expect(!list.steps.contains { $0.action == .enableOpenDive })
+    }
+
+    @Test func aStoredKeyCanAlwaysBeRemoved() throws {
+        let built = try openDive(OpenDiveSetupReport(availability: .awaitingVerification("x"), hasKey: true))
+        #expect(built.steps.first { $0.id == "opendive.key" }?.action == .removeOpenDiveKey)
+        let notBuilt = try openDive(OpenDiveSetupReport(availability: .demoOnly("Not in this build"), hasKey: true))
+        #expect(notBuilt.steps.first { $0.id == "opendive.key" }?.action == .removeOpenDiveKey)
+        let none = try openDive(OpenDiveSetupReport(availability: .demoOnly("Not in this build")))
+        #expect(!none.steps.contains { $0.id == "opendive.key" })
+        let missing = try openDive(OpenDiveSetupReport(availability: .available))
+        #expect(missing.steps.first { $0.id == "opendive.key" }?.action == .addOpenDiveKey)
+    }
+
+    @Test func noKeyIsAskedForBeforeAnythingCanUseIt() throws {
+        let list = try openDive(OpenDiveSetupReport(availability: .awaitingVerification("x")))
+        let key = try #require(list.steps.first { $0.id == "opendive.key" })
+        #expect(key.action == nil)
+        #expect(key.state == .blocked)
+        #expect(!list.steps.contains { $0.action == .addOpenDiveKey })
+        #expect(!list.actions.contains(.addOpenDiveKey))
     }
 }

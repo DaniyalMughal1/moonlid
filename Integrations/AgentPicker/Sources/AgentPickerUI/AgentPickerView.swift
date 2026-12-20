@@ -1,6 +1,6 @@
 // Moonlid · Agent picker (GPL-3.0, see LICENSE at the repository root).
 //
-// "Which agent do you want to use?" on the Mac: Skydive or just the Mac, each
+// "Which agent do you want to use?" on the Mac: four native choices, each
 // with one plain sentence, a readiness status and one next action, then the
 // chosen agent's setup checklist. The same view serves first run and
 // Settings. Arrow keys move between choices, Return chooses, Escape goes back.
@@ -9,12 +9,14 @@ import AgentPickerCore
 import SkydiveCore
 import SwiftUI
 
-public struct AgentPickerView: View {
+public struct AgentPickerView<DemoContent: View>: View {
     @ObservedObject private var controller: AgentPickerController
+    private let demoContent: DemoContent
     @FocusState private var focused: AgentID?
 
-    public init(controller: AgentPickerController) {
+    public init(controller: AgentPickerController, @ViewBuilder openDiveDemo: () -> DemoContent) {
         self.controller = controller
+        self.demoContent = openDiveDemo()
     }
 
     public var body: some View {
@@ -89,6 +91,8 @@ public struct AgentPickerView: View {
             } else {
                 Text("This agent is no longer offered on this Mac.").foregroundStyle(.secondary)
             }
+        case .openDiveDemo:
+            demoContent
         }
     }
 
@@ -116,7 +120,34 @@ public struct AgentPickerView: View {
                 }
             }
             .modifier(ArrowKeyNavigation(ids: controller.cards.map(\.id), focused: $focused, activate: controller.choose))
+            advanced
         }
+    }
+
+    private var advanced: some View {
+        DisclosureGroup("Advanced", isExpanded: $controller.showAdvanced) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Add another agent").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Apps and local agents you approve on this Mac. The phone shows only what each one supports.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(controller.advancedCards) { card in
+                    AgentChoiceRow(card: card, focused: $focused, selecting: controller.selecting == card.id,
+                                   onChoose: { controller.choose(card.id) }, onAction: controller.perform)
+                }
+                HStack {
+                    Button(ChoiceAction.addApp.label) { controller.perform(.addApp) }
+                    Button(ChoiceAction.addAgentProfile.label) { controller.perform(.addAgentProfile) }
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
+}
+
+extension AgentPickerView where DemoContent == EmptyView {
+    public init(controller: AgentPickerController) {
+        self.init(controller: controller) { EmptyView() }
     }
 }
 
@@ -191,6 +222,7 @@ struct AgentChoiceRow: View {
     private var badges: some View {
         HStack(spacing: 4) {
             Badge(text: card.badge)
+            if let tag = card.previewTag { Badge(text: tag, prominent: true) }
         }
     }
 }

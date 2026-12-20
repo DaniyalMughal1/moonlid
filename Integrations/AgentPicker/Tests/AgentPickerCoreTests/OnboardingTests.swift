@@ -80,13 +80,13 @@ struct FlowTests {
         #expect(!flow.canGoBack)
         var moved = flow.back()
         #expect(!moved)
-        flow.pick(.skydive)
-        flow.open(.setup(.manual))
-        flow.open(.setup(.manual))
-        #expect(flow.screen == .setup(.manual))
+        flow.pick(.openDive)
+        flow.open(.openDiveDemo)
+        flow.open(.openDiveDemo)
+        #expect(flow.screen == .openDiveDemo)
         moved = flow.back()
         #expect(moved)
-        #expect(flow.screen == .setup(.skydive))
+        #expect(flow.screen == .setup(.openDive))
         moved = flow.back()
         #expect(moved)
         #expect(flow.screen == .choose)
@@ -98,9 +98,9 @@ struct FlowTests {
         var flow = PickerFlow(mode: .onboarding)
         // The coordinator always has some selection (Skydive by default); that isn't the user's answer.
         #expect(!flow.showsSelection(selected: .skydive))
-        flow.pick(.manual)
+        flow.pick(.freefall)
         #expect(!flow.showsSelection(selected: .skydive))
-        #expect(flow.showsSelection(selected: .manual))
+        #expect(flow.showsSelection(selected: .freefall))
         #expect(PickerFlow(mode: .settings).showsSelection(selected: .skydive))
     }
 }
@@ -129,20 +129,21 @@ struct ControllerTests {
     @Test func choosingASelectableAgentSelectsItThroughTheHostOnce() async {
         let host = Host()
         let picker = controller(.ready, host: host)
-        picker.choose(.manual)
+        picker.choose(.freefall)
         await eventually { host.selects.count == 1 && picker.selecting == nil }
-        #expect(host.selects == [.manual])
-        #expect(picker.flow.screen == .setup(.manual))
+        #expect(host.selects == [.freefall])
+        #expect(picker.flow.screen == .setup(.freefall))
         #expect(host.performed.isEmpty, "choosing grants nothing and submits nothing")
     }
 
-    @Test func choosingSkydiveWithoutChatGPTSelectsNothing() async {
+    @Test func choosingOpenDiveBeforeItIsOnSelectsNothing() async {
         let host = Host()
-        let picker = controller(.setupBlocked, host: host)
-        picker.choose(.skydive)
+        let picker = controller(.newInstall, host: host)
+        picker.choose(.openDive)
         for _ in 0..<20 { await Task.yield() }
         #expect(host.selects.isEmpty)
-        #expect(picker.flow.screen == .setup(.skydive))
+        #expect(picker.message == "OpenDive becomes your agent only after you turn it on at this Mac.")
+        #expect(picker.flow.screen == .setup(.openDive))
     }
 
     @Test func aRefusedSelectionIsShownNotHidden() async {
@@ -168,12 +169,12 @@ struct ControllerTests {
     @Test func hostCallbacksArePassedThroughUnchanged() {
         let host = Host()
         let picker = controller(.ready, host: host)
-        for action: ChoiceAction in [.openSkydive, .testTalk, .getBlackHole, .openVoiceSettings, .addSkydiveTalk,
-                                     .muteSkydiveOnce, .checkSkydiveMic, .openPrivacySettings(.accessibility),
-                                     .confirmStopped, .refresh] {
+        for action: ChoiceAction in [.openSkydive, .testTalk, .openFreefallSettings, .tryOpenDiveDemo, .reviewOpenDiveSharing,
+                                     .addOpenDiveKey, .openPrivacySettings(.accessibility), .enableOpenDive, .openApp("app.notes"),
+                                     .addApp, .addAgentProfile] {
             picker.perform(action)
         }
-        #expect(host.performed.count == 10)
+        #expect(host.performed.count == 11)
         #expect(host.selects.isEmpty)
     }
 
@@ -188,7 +189,7 @@ struct ControllerTests {
     @Test func backLeavesFromTheFirstScreenOnly() {
         let host = Host()
         let picker = controller(.newInstall, host: host)
-        picker.perform(.showSetup(.skydive))
+        picker.show(.setup(.skydive))
         picker.back()
         #expect(picker.flow.screen == .choose)
         #expect(host.left == 0)

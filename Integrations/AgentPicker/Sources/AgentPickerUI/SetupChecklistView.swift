@@ -86,7 +86,7 @@ public struct SetupChecklistView: View {
 
     private var steps: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("What's left")
+            Text(checklist.agent == .openDive ? "Steps" : "What's left")
                 .font(.headline).accessibilityAddTraits(.isHeader)
             ForEach(checklist.steps) { step in
                 StepRow(step: step, onAction: onAction)

@@ -12,9 +12,9 @@ turn it on for (see below).
 |---|---|---|
 | Your Mac's screen (video) | Only the iPhone you paired, encrypted end to end | While that iPhone is connected and showing it |
 | Pointer, scroll and typing from the iPhone | Your Mac | Only after you allow input for that iPhone on the Mac |
-| Your voice | From the iPhone to your Mac, where it plays into a virtual microphone for the app in front (Skydive, Claude or another app you set up), or is transcribed on the Mac (Dictate text) | Only while you hold Talk or turn on hands-free. Never recorded or kept by Moonlid |
+| Your voice | From the iPhone to your Mac, where it plays into a virtual microphone for the app in front (Skydive, Claude or another app you set up), or is transcribed on the Mac (Freefall, Dictate text) | Only while you hold Talk or turn on hands-free. Never recorded or kept by Moonlid |
 | Dictated text | From your Mac back to the iPhone that dictated it, for you to review | Only after a Dictate text press. Never typed or sent until you insert it |
-| Agent status (for example "Skydive listening") | Your iPhone | While connected |
+| Agent status (for example "Skydive listening", Freefall's proposed action or a local text reply) | Your iPhone | While connected |
 | Agent alerts (which coding agent needs you or finished, and that session's name or a label you set) | Your paired iPhone, over the same encrypted connection | Only with **Agent Alerts** on at the Mac and alerts on at the iPhone, while connected |
 | Text you paste with Paste to Mac | Your Mac, typed or put on its clipboard | Only when you tap Paste and then Type on Mac or Put on the Mac's Clipboard. Moonlid never presses Return |
 | Files you drop on the Remote Finder | The folder open in the Remote Finder on your Mac | Only after you drop them, into a folder the Mac allows uploads to |
@@ -30,7 +30,19 @@ pairing learns your Mac's name before you compare the codes.
 Moonlid doesn't send your screen, voice or text to any cloud service. Skydive is OpenAI's agent
 in the ChatGPT app: what you say to it is handled by ChatGPT under OpenAI's terms, as if you
 spoke into your Mac's microphone. Moonlid never reads ChatGPT's data or credentials and never
-asks for a ChatGPT password, token or API key.
+asks for a ChatGPT password, token or API key. Freefall uses a model on your Mac through Ollama
+on 127.0.0.1 only. Cloud models stay off unless you explicitly turn them on.
+
+**OpenDive** is the one agent that would use a cloud service, and it's off. The standard build
+contains none of its code; the optional Mac build includes it but keeps its real actions
+disabled until they're verified on a Mac, and sends nothing to Google until then. Once enabled,
+it would send the task you typed (or dictated, transcribed on your Mac and reviewed by you) and
+screenshots of the app and display you chose to Google's Gemini API, under Google's terms and on
+your own API account, which may cost money. Its actions would happen on your real desktop.
+Moonlid tells you this before you can turn it on. Your Gemini key stays in one Keychain item of
+Moonlid's on that Mac (this device only, never synced); the iPhone never receives it and it's
+never written to logs. **Remove Gemini Key** deletes it. The offline demo in the agent picker
+uses a fake engine and sends nothing anywhere.
 
 ## Connect from Anywhere (optional)
 
@@ -107,7 +119,7 @@ Moonlid's own status line ("Skydive listening", "Phone muted · Check Skydive").
 ## Permissions
 
 - **Mac**: Screen & System Audio Recording (to stream), Accessibility (for input you allow and
-  Talk's shortcuts), Speech Recognition (on-device transcription for Dictate text),
+  Talk's shortcuts), Speech Recognition (on-device transcription for Freefall and Dictate text),
   and your administrator password only if you turn on *Stay Awake with Lid Closed*.
 - **iPhone**: Local Network (to find your Mac), Microphone (only for Talk), Notifications (only
   if you turn on agent alerts), and Face ID or your

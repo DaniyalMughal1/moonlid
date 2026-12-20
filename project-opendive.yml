@@ -1,0 +1,22 @@
+# Moonlid: the optional Mac build with OpenDive's real engine (DiveKit).
+#
+#   BUNDLE_ID_PREFIX=… xcodegen generate --spec project-opendive.yml
+#
+# It writes MoonlidOpenDive.xcodeproj next to MeowDisplay.xcodeproj (both
+# untracked); build its OpenSidecarMac scheme.
+# Same app, plus Integrations/AgentPicker/Bridge, which fetches OpenDive at the
+# one reviewed revision pinned in Bridge/Package.swift. The standard
+# project.yml never resolves, fetches or links it, and the iOS app never does.
+# Even in this build OpenDive's real actions stay off until the checks in
+# Mac/OpenDiveMacSupport.swift (OpenDiveVerification) are proven on a Mac.
+include:
+  - path: project.yml
+name: MoonlidOpenDive
+packages:
+  OpenDiveDiveKitBridge:
+    path: Integrations/AgentPicker/Bridge
+targets:
+  OpenSidecarMac:
+    dependencies:
+      - package: OpenDiveDiveKitBridge
+        product: OpenDiveDiveKitBridge

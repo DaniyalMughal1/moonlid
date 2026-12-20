@@ -86,7 +86,7 @@ public final class SkydiveTrayModel: ObservableObject {
     public var micStop: () -> Void = {}
     /// Try Again after a silent press (explicit tap).
     public var micRetry: () -> Void = {}
-    /// The hold-to-talk button was let go: the utterance is complete.
+    /// The hold-to-talk button was let go: the utterance is complete (Freefall transcribes it).
     public var micRelease: () -> Void = {}
     public var micSelect: (String) -> Void = { _ in }
     public var zoom: (SkydivePanelRegion?) -> Void = { _ in }

@@ -37,6 +37,7 @@ if [[ $mode != --upstream ]]; then
   swift build --package-path "$repo/SkydiveKit" --scratch-path "$kit_build" --target SkydiveMac >/dev/null
   swift build --package-path "$repo/SkydiveKit" --scratch-path "$kit_build" --target SkydiveTrayUI >/dev/null
   swift build --package-path "$repo/SkydiveKit" --scratch-path "$kit_build" --target SkydivePhone >/dev/null
+  swift build --package-path "$repo/SkydiveKit" --scratch-path "$kit_build" --target SkydiveAgents >/dev/null
   extra=(-I "$(modules_of "$repo/SkydiveKit" "$kit_build")")
   # The iPhone host uses no UIKit, so it is checked here against the macOS
   # build of the shared receiver. The rest of iOS/ needs the iOS SDK (Xcode).

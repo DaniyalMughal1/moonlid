@@ -18,4 +18,13 @@ fi
 # Build products outside the repo: ~/Documents may be synced by iCloud, which
 # leaves "name 2.swift" conflict copies inside .build and breaks SwiftPM.
 scratch=${SKYDIVE_BUILD_CACHE:-$HOME/Library/Caches/SkydiveRemote}/SkydiveKit
+# The adapter end-to-end test drives this fixture MCP server as a real child process.
+swift build --scratch-path "$scratch" --product skydive-fixture-agent
+export SKYDIVE_FIXTURE_AGENT="$(swift build --scratch-path "$scratch" --show-bin-path)/skydive-fixture-agent"
+# The Freefall end-to-end tests run the reviewed checkout's brain (dry run, fake planner) when it's present.
+checkout=${SKYDIVE_FREEFALL_CHECKOUT:-$HOME/Library/Caches/SkydiveRemote/freefall-research/freefall}
+[[ -x $checkout/.venv/bin/python ]] && export SKYDIVE_FREEFALL_CHECKOUT=$checkout
+# The runtime the Mac app carries (../scripts/bundle-freefall.sh): the same tests run on it.
+bundle=${SKYDIVE_FREEFALL_BUNDLE:-$HOME/Library/Caches/SkydiveRemote/freefall-bundle}
+[[ -x $bundle/Freefall/python/bin/python3 ]] && export SKYDIVE_FREEFALL_BUNDLE=$bundle
 swift test --scratch-path "$scratch" "${extra[@]}" "$@"

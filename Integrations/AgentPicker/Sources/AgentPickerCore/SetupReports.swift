@@ -86,6 +86,99 @@ public struct SkydiveVoiceReport: Equatable, Sendable {
 /// Freefall as the Mac sees it. `liveRefusal` is the current reliability
 /// verdict for the chosen weights (FreefallReliability.verdict), never a
 /// remembered number.
+public struct FreefallSetupReport: Equatable, Sendable {
+    public enum Runtime: Equatable, Sendable {
+        case builtIn
+        case checkout
+        case missing(String)
+    }
+
+    public enum Server: Equatable, Sendable {
+        case running(version: String)
+        case notFound
+        /// The owner chose the private server and it isn't running.
+        case managedStopped
+    }
+
+    public enum Model: Equatable, Sendable {
+        case none
+        /// Upstream's scripted demo planner.
+        case demo
+        case chosen(name: String, installed: Bool, vision: Bool)
+    }
+
+    public enum Mode: Equatable, Sendable {
+        case dryRun
+        case live
+    }
+
+    public var runtime: Runtime
+    public var server: Server
+    public var model: Model
+    /// FreefallAgent.readiness() as last reported.
+    public var readiness: AgentReadiness
+    /// Why Live is off for these exact weights; nil when the check allows it.
+    public var liveRefusal: String?
+    public var mode: Mode
+
+    public init(runtime: Runtime, server: Server, model: Model, readiness: AgentReadiness,
+                liveRefusal: String?, mode: Mode = .dryRun) {
+        self.runtime = runtime
+        self.server = server
+        self.model = model
+        self.readiness = readiness
+        self.liveRefusal = liveRefusal
+        self.mode = mode
+    }
+
+    /// Freefall only previews: Dry run, the demo, or Live refused for these weights.
+    public var previewOnly: Bool {
+        if model == .demo { return true }
+        return mode == .dryRun || liveRefusal != nil
+    }
+}
+
+public struct OpenDiveSetupReport: Equatable, Sendable {
+    public enum Availability: Equatable, Sendable {
+        /// The real adapter can be turned on in this build.
+        case available
+        /// The real adapter is built in, but its real actions stay off until the
+        /// listed checks pass on this Mac. Setup (sharing, key, permissions) can
+        /// be done; turning it on can't. The reason is shown as is.
+        case awaitingVerification(String)
+        /// Only the offline demo runs; the reason is shown as is.
+        case demoOnly(String)
+    }
+
+    public var availability: Availability
+    /// The owner turned OpenDive on, at the Mac.
+    public var enabledOnMac: Bool
+    /// The owner agreed to what OpenDive shares with Google.
+    public var sharingAccepted: Bool
+    /// A Gemini key is stored on this Mac. Never the key itself.
+    public var hasKey: Bool
+    public var missingPermissions: [PrivacyPermission]
+    /// The owner ran the fake walkthrough at least once.
+    public var demoTried: Bool
+    /// The adapter's readiness once registered (e.g. "Check the Mac" after an unconfirmed stop).
+    public var readiness: AgentReadiness?
+    /// The model the bridge would use (for the cloud label).
+    public var model: String
+
+    public init(availability: Availability, enabledOnMac: Bool = false, sharingAccepted: Bool = false, hasKey: Bool = false,
+                missingPermissions: [PrivacyPermission] = PrivacyPermission.allCases, demoTried: Bool = false,
+                readiness: AgentReadiness? = nil, model: String = "gemini-4-live") {
+        self.availability = availability
+        self.enabledOnMac = enabledOnMac
+        self.sharingAccepted = sharingAccepted
+        self.hasKey = hasKey
+        self.missingPermissions = missingPermissions
+        self.demoTried = demoTried
+        self.readiness = readiness
+        self.model = model
+    }
+}
+
 public enum Connectivity: Equatable, Sendable {
     case online
     case offline
@@ -95,21 +188,25 @@ public enum Connectivity: Equatable, Sendable {
 /// coordinator: the picker never stores its own copy.
 public struct PickerInputs: Equatable, Sendable {
     public var selected: AgentID?
-    /// What the Mac's registry offers now.
+    /// What the Mac's registry offers now (built-ins and owner-added agents).
     public var registered: [AgentDescriptor]
     public var readiness: [AgentID: AgentReadiness]
     public var skydive: SkydiveSetupReport
+    public var freefall: FreefallSetupReport
+    public var openDive: OpenDiveSetupReport
     public var connectivity: Connectivity
     /// Set while a stop is unconfirmed (AgentCoordinator.Phase.stopUnconfirmed).
     public var stopUnconfirmed: String?
 
     public init(selected: AgentID?, registered: [AgentDescriptor], readiness: [AgentID: AgentReadiness],
-                skydive: SkydiveSetupReport,
+                skydive: SkydiveSetupReport, freefall: FreefallSetupReport, openDive: OpenDiveSetupReport,
                 connectivity: Connectivity = .online, stopUnconfirmed: String? = nil) {
         self.selected = selected
         self.registered = registered
         self.readiness = readiness
         self.skydive = skydive
+        self.freefall = freefall
+        self.openDive = openDive
         self.connectivity = connectivity
         self.stopUnconfirmed = stopUnconfirmed
     }
@@ -174,14 +271,30 @@ public enum AgentChoicePresenter {
         AgentChoiceCatalog.builtIns.compactMap { card(for: $0, inputs, showSelection: showSelection) }
     }
 
+    /// Owner-added apps and MCP agents, for "Add another agent" under Advanced.
+    public static func advancedCards(_ inputs: PickerInputs, showSelection: Bool = true) -> [AgentChoiceCard] {
+        inputs.registered.filter { !AgentChoiceCatalog.builtIns.contains($0.id) }.map { descriptor in
+            let readiness = inputs.readiness[descriptor.id] ?? .checking
+            let next: ChoiceAction = readiness.isReady ? .select(descriptor.id) : .refresh
+            return AgentChoiceCard(
+                id: descriptor.id, title: descriptor.label, sentence: AgentChoiceCatalog.sentence(for: descriptor),
+                badge: descriptor.location.label, previewTag: nil, status: status(readiness),
+                nextAction: inputs.stopUnconfirmed != nil && selects(next) ? nil : next,
+                controls: SupportedControl.list(descriptor.capabilities),
+                isSelected: showSelection && inputs.selected == descriptor.id)
+        }
+    }
+
     public static func card(for id: AgentID, _ inputs: PickerInputs, showSelection: Bool = true) -> AgentChoiceCard? {
         guard let list = checklist(for: id, inputs) else { return nil }
         let next: ChoiceAction? = switch id {
         case .manual: .skipForNow
+        case .openDive where !inputs.openDive.demoTried: .tryOpenDiveDemo
         default: list.remaining.first?.action ?? list.primary ?? list.actions.first
         }
         return AgentChoiceCard(
             id: id, title: list.title, sentence: list.sentence, badge: list.badge,
+            previewTag: id == .freefall && inputs.freefall.previewOnly ? "Preview" : nil,
             status: list.status, nextAction: next.flatMap { inputs.stopUnconfirmed != nil && selects($0) ? nil : $0 },
             controls: list.controls,
             isSelected: showSelection && inputs.selected == id)
@@ -202,8 +315,10 @@ public enum AgentChoicePresenter {
     public static func checklist(for id: AgentID, _ inputs: PickerInputs) -> SetupChecklist? {
         let list: SetupChecklist? = switch id {
         case .skydive: skydive(inputs)
+        case .freefall: freefall(inputs)
+        case .openDive: openDive(inputs)
         case .manual: manual(inputs)
-        default: nil
+        default: added(id, inputs)
         }
         guard var list, inputs.stopUnconfirmed != nil else { return list }
         // The coordinator refuses to switch until the owner confirms the stop,
@@ -343,6 +458,145 @@ public enum AgentChoicePresenter {
         return steps
     }
 
+    static func freefall(_ inputs: PickerInputs) -> SetupChecklist {
+        let report = inputs.freefall
+        var steps: [AgentSetupStep] = []
+        var blocked = false
+        // Only what's missing, in the order it has to happen.
+        if case .missing(let why) = report.runtime {
+            blocked = true
+            steps.append(AgentSetupStep(id: "freefall.runtime", title: "Freefall isn't in this build", detail: why, state: .blocked))
+        }
+        switch report.server {
+        case .running: break
+        case .notFound:
+            steps.append(AgentSetupStep(id: "freefall.ollama", title: "Install or start Ollama on this Mac",
+                                   detail: "Freefall uses a model that runs on this Mac.", state: .todo, action: .openFreefallSettings))
+        case .managedStopped:
+            steps.append(AgentSetupStep(id: "freefall.server", title: "Start the private model server",
+                                   state: .todo, action: .openFreefallSettings))
+        }
+        switch report.model {
+        case .none:
+            steps.append(AgentSetupStep(id: "freefall.model", title: "Choose a vision model, or the demo",
+                                   state: .todo, action: .openFreefallSettings))
+        case .chosen(let name, let installed, _) where !installed:
+            steps.append(AgentSetupStep(id: "freefall.download", title: "Download \(name)", state: .todo, action: .openFreefallSettings))
+        case .chosen(let name, _, let vision) where !vision:
+            steps.append(AgentSetupStep(id: "freefall.vision", title: "\(name) can't see the screen",
+                                   detail: "Choose a model with vision.", state: .todo, action: .openFreefallSettings))
+        default: break
+        }
+        // A fix only the agent knows about, when nothing above explains it.
+        if steps.isEmpty {
+            switch report.readiness {
+            case .needsFix(let fix), .needsSetup(let fix):
+                steps.append(AgentSetupStep(id: "freefall.fix", title: fix, state: .todo,
+                                       action: inputs.isRegistered(.freefall) ? .select(.freefall) : .openFreefallSettings))
+            case .unavailable(let why):
+                blocked = true
+                steps.append(AgentSetupStep(id: "freefall.unavailable", title: why, state: .blocked))
+            case .ready, .checking: break
+            }
+        }
+
+        let preview: String? = {
+            guard report.previewOnly else { return nil }
+            if report.model == .demo { return "Demo only: a scripted preview. No model runs and nothing happens on your Mac." }
+            var lines = "Preview only: Freefall shows what it would do. Nothing runs on your Mac."
+            if let why = report.liveRefusal { lines += " \(why)." }
+            return lines
+        }()
+
+        let status: ChoiceStatus
+        if blocked {
+            status = ChoiceStatus(steps.first { $0.state == .blocked }?.title ?? "Not available", .blocked)
+        } else if !steps.isEmpty {
+            status = ChoiceStatus(steps.count == 1 ? "1 step left" : "\(steps.count) steps left", .attention)
+        } else if report.readiness == .checking {
+            status = .checking
+        } else {
+            status = ChoiceStatus(report.previewOnly ? "Ready to preview" : "Ready", .ready)
+        }
+        return SetupChecklist(
+            agent: .freefall, title: "Freefall", sentence: AgentChoiceCatalog.sentence(for: .freefall)!,
+            badge: AgentChoiceCatalog.badge(for: .freefall)!, status: status, steps: steps,
+            notes: ["No account, key or cloud service. The model runs on this Mac.",
+                    "Freefall asks before sensitive actions. Locking the Mac cancels a task."],
+            actions: [.openFreefallSettings],
+            primary: inputs.isRegistered(.freefall) && !blocked ? .select(.freefall) : nil,
+            previewNotice: preview,
+            controls: controls(.freefall, inputs, fallback: [.submitText, .status, .stop, .voiceText, .approvals]))
+    }
+
+    static func openDive(_ inputs: PickerInputs) -> SetupChecklist {
+        let report = inputs.openDive
+        var steps: [AgentSetupStep] = [
+            AgentSetupStep(id: "opendive.demo", title: "Try the offline demo",
+                      detail: "A simulated request, approval and stop. No key, permission or network.",
+                      state: report.demoTried ? .done : .optional, action: .tryOpenDiveDemo),
+        ]
+        let status: ChoiceStatus
+        switch report.availability {
+        case .demoOnly(let why):
+            steps.append(AgentSetupStep(id: "opendive.build", title: "OpenDive can't be turned on in this build", detail: why, state: .blocked))
+            status = ChoiceStatus("Demo only", .blocked)
+            if report.hasKey {
+                steps.append(AgentSetupStep(id: "opendive.key", title: "A Gemini key is stored on this Mac",
+                                            detail: "Nothing in this build uses it.", state: .optional, action: .removeOpenDiveKey))
+            }
+        case .available, .awaitingVerification:
+            steps.append(AgentSetupStep(id: "opendive.sharing", title: "Review what OpenDive shares with Google",
+                                   state: report.sharingAccepted ? .done : .todo, action: .reviewOpenDiveSharing))
+            if case .awaitingVerification = report.availability, !report.hasKey {
+                // Not collected before anything may use it.
+                steps.append(AgentSetupStep(id: "opendive.key", title: "Gemini API key: added once OpenDive is verified",
+                                            detail: "Nothing on this Mac can use a key yet, so Moonlid doesn't ask for one.",
+                                            state: .blocked))
+            } else {
+                steps.append(AgentSetupStep(id: "opendive.key", title: report.hasKey ? "Your Gemini API key is on this Mac" : "Add your Gemini API key on this Mac",
+                                       detail: "It stays in this Mac's Keychain. The phone never sees it.",
+                                       state: report.hasKey ? .done : .todo, action: report.hasKey ? .removeOpenDiveKey : .addOpenDiveKey))
+            }
+            for permission in PrivacyPermission.allCases {
+                let missing = report.missingPermissions.contains(permission)
+                steps.append(AgentSetupStep(id: "opendive.\(permission.rawValue)", title: "Allow \(permission.label) for Moonlid",
+                                       detail: missing ? "You grant it in System Settings." : nil,
+                                       state: missing ? .todo : .done, action: missing ? .openPrivacySettings(permission) : nil))
+            }
+            let prerequisitesDone = report.sharingAccepted && report.hasKey && report.missingPermissions.isEmpty
+            if case .awaitingVerification(let why) = report.availability {
+                steps.append(AgentSetupStep(id: "opendive.enable", title: "Real actions are off on this Mac",
+                                            detail: why, state: .blocked))
+            } else {
+                steps.append(AgentSetupStep(id: "opendive.enable", title: "Turn on OpenDive on this Mac",
+                                       detail: prerequisitesDone ? nil : "After the steps above.",
+                                       state: report.enabledOnMac ? .done : .todo,
+                                       action: report.enabledOnMac || !prerequisitesDone ? nil : .enableOpenDive))
+            }
+            let left = steps.filter { $0.state == .todo }.count
+            if case .awaitingVerification = report.availability {
+                status = ChoiceStatus("Not verified yet · real actions off", .blocked)
+            } else if inputs.connectivity == .offline {
+                status = ChoiceStatus("Offline · needs internet to reach Google", .attention)
+            } else if left > 0 {
+                status = ChoiceStatus(left == 1 ? "1 step left" : "\(left) steps left", .attention)
+            } else if let readiness = report.readiness {
+                status = Self.status(readiness)
+            } else {
+                status = .ready
+            }
+        }
+        let selectable = inputs.isRegistered(.openDive) && report.enabledOnMac && report.availability == .available
+        return SetupChecklist(
+            agent: .openDive, title: "OpenDive", sentence: AgentChoiceCatalog.sentence(for: .openDive)!,
+            badge: AgentChoiceCatalog.badge(for: .openDive)!, status: status, steps: steps,
+            notes: OpenDiveDisclosure.lines(model: report.model),
+            actions: [.tryOpenDiveDemo],
+            primary: selectable ? .select(.openDive) : nil, previewNotice: nil,
+            controls: controls(.openDive, inputs, fallback: [.submitText, .status, .stop, .approvals]))
+    }
+
     static func manual(_ inputs: PickerInputs) -> SetupChecklist {
         SetupChecklist(
             agent: .manual, title: "Just my Mac", sentence: AgentChoiceCatalog.sentence(for: .manual)!,
@@ -351,4 +605,30 @@ public enum AgentChoicePresenter {
             actions: [.skipForNow], primary: .select(.manual), previewNotice: nil, controls: [])
     }
 
+    static func added(_ id: AgentID, _ inputs: PickerInputs) -> SetupChecklist? {
+        guard let descriptor = inputs.descriptor(id) else { return nil }
+        let readiness = inputs.readiness[id] ?? .checking
+        let steps: [AgentSetupStep] = readiness.isReady || readiness == .checking ? [] : [
+            AgentSetupStep(id: "\(id).readiness", title: readiness.label, state: .todo, action: .refresh),
+        ]
+        return SetupChecklist(
+            agent: id, title: descriptor.label, sentence: AgentChoiceCatalog.sentence(for: descriptor),
+            badge: descriptor.location.label, status: status(readiness), steps: steps,
+            notes: descriptor.kind == .appProfile ? ["The phone can bring \(descriptor.label) forward. Everything else is up to you."] : [],
+            actions: descriptor.capabilities.contains(.openApp) ? [.openApp(id)] : [],
+            primary: .select(id), previewNotice: nil, controls: SupportedControl.list(descriptor.capabilities))
+    }
+}
+
+/// What OpenDive shares and what it can do, in plain words. Shown before setup.
+public enum OpenDiveDisclosure {
+    public static func lines(model: String) -> [String] {
+        [
+            "When you press Send, Google receives your task and screenshots of the app and display you started from.",
+            "Google may charge your account for \(model).",
+            "OpenDive clicks and types on this Mac. It asks first only for some actions, so watch the Mac while it works.",
+            "Your key stays on this Mac. The phone never sees it, and nothing is sent before Send.",
+            "Stop, locking the Mac or disconnecting the phone cancels the task.",
+        ]
+    }
 }

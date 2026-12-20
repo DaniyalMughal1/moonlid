@@ -1,0 +1,14 @@
+{
+  "originHash" : "51d41a509270dbbd6d841c71f5d262cf7be9669f71dae7d05e24704ad4453d36",
+  "pins" : [
+    {
+      "identity" : "opendive",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/zicojiao/opendive.git",
+      "state" : {
+        "revision" : "30ea89989b41eae3e79d24875b8fce691f993495"
+      }
+    }
+  ],
+  "version" : 3
+}

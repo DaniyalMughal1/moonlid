@@ -226,7 +226,7 @@ final class SkydiveHost: ObservableObject {
 
     // MARK: Agents
 
-    /// Which agent gets work (Skydive or just the Mac), and the speech Dictate uses.
+    /// Which agent gets work, Freefall's setup, and the local voice path.
     lazy var agents = SkydiveAgentHost(hooks: .init(
         pauseInput: {},
         stopMicrophone: { [weak self] in self?.muteForAgents("Agent changed or paused") }))
@@ -1463,7 +1463,8 @@ final class SkydiveHost: ObservableObject {
             skydive: skydiveReader,
             agentProfile: { [weak self] in
                 // Once Skydive's Talk is set up, the phone's Talk button is for Skydive with any app
-                // in front (Manual included), unless that app has its own Talk setup.
+                // in front (Manual included), unless that app has its own Talk setup. Freefall and
+                // other voice agents never reach here: they keep their own microphone route.
                 self?.skydiveTalkProfile
             },
             mayAct: { [weak self] owner in

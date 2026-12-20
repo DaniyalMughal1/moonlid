@@ -14,7 +14,7 @@ public final class AgentPickerController: ObservableObject {
     public struct Actions {
         /// Selection through the coordinator. Selecting starts no task and asks for no permission.
         public var select: @MainActor (AgentID) async -> AgentCoordinator.Outcome
-        /// Every other action (Open Skydive, Test Talk, settings…). The host performs it.
+        /// Every other action (Open Skydive, Test Talk, settings, the OpenDive demo…). The host performs it.
         public var perform: @MainActor (ChoiceAction) -> Void
         /// Onboarding finished (answered or skipped): show the desktop.
         public var finish: @MainActor () -> Void
@@ -51,8 +51,17 @@ public final class AgentPickerController: ObservableObject {
 
     public func update(_ inputs: PickerInputs) { self.inputs = inputs }
 
+    public var showAdvanced: Bool {
+        get { flow.showAdvanced }
+        set { flow.showAdvanced = newValue }
+    }
+
     public var cards: [AgentChoiceCard] {
         AgentChoicePresenter.cards(inputs, showSelection: flow.showsSelection(selected: inputs.selected))
+    }
+
+    public var advancedCards: [AgentChoiceCard] {
+        AgentChoicePresenter.advancedCards(inputs, showSelection: flow.showsSelection(selected: inputs.selected))
     }
 
     public func checklist(for id: AgentID) -> SetupChecklist? { AgentChoicePresenter.checklist(for: id, inputs) }
@@ -66,7 +75,12 @@ public final class AgentPickerController: ObservableObject {
     public func choose(_ id: AgentID) {
         message = nil
         flow.pick(id)
-        guard let checklist = checklist(for: id), case .select(let target)? = checklist.primary else { return }
+        guard let checklist = checklist(for: id), case .select(let target)? = checklist.primary else {
+            if id == .openDive, !inputs.isRegistered(.openDive) {
+                message = "OpenDive becomes your agent only after you turn it on at this Mac."
+            }
+            return
+        }
         Task { await select(target) }
     }
 
@@ -98,6 +112,8 @@ public final class AgentPickerController: ObservableObject {
         message = nil
         if !flow.back() { actions.leave?() }
     }
+
+    public func show(_ screen: PickerFlow.Screen) { flow.open(screen) }
 
     private func select(_ id: AgentID) async {
         selecting = id

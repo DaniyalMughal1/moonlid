@@ -16,8 +16,10 @@ let package = Package(
         .library(name: "SkydiveMac", targets: ["SkydiveMac"]),
         .library(name: "SkydivePhone", targets: ["SkydivePhone"]),
         .library(name: "SkydiveTrayUI", targets: ["SkydiveTrayUI"]),
+        .library(name: "SkydiveAgents", targets: ["SkydiveAgents"]),
         .executable(name: "skydive-check", targets: ["skydive-check"]),
         .executable(name: "skydive-recovery-agent", targets: ["skydive-recovery-agent"]),
+        .executable(name: "skydive-fixture-agent", targets: ["skydive-fixture-agent"]),
     ],
     targets: [
         // Platform-neutral state machines, policies, wire formats. Foundation only.
@@ -30,6 +32,12 @@ let package = Package(
         .target(name: "SkydivePhone", dependencies: ["SkydiveCore", "SkydiveAudioCodec"]),
         // The Skydive control tray (SwiftUI); builds on macOS too so it can be checked without Xcode.
         .target(name: "SkydiveTrayUI", dependencies: ["SkydiveCore"]),
+        // Mac-side agent integrations: MCP client, profile adapters, Freefall, local models.
+        // Foundation only; the process transport is macOS-only.
+        .target(name: "SkydiveAgents", dependencies: ["SkydiveCore"]),
+        // A second, independent MCP server used to test the adapter system (never acts on the Mac).
+        .target(name: "SkydiveAgentFixture"),
+        .executableTarget(name: "skydive-fixture-agent", dependencies: ["SkydiveAgentFixture"]),
         // Read-only checks: hardware status probe, audio devices, and the step-one
         // virtual-microphone proof (plays a known phrase into the loopback device).
         .executableTarget(name: "skydive-check", dependencies: ["SkydiveMac", "SkydiveCore", "SkydiveAudioCodec"]),
@@ -38,5 +46,7 @@ let package = Package(
         .testTarget(name: "SkydiveCoreTests", dependencies: ["SkydiveCore"]),
         .testTarget(name: "SkydiveMacTests", dependencies: ["SkydiveMac", "SkydiveCore", "SkydiveAudioCodec"]),
         .testTarget(name: "SkydiveAudioCodecTests", dependencies: ["SkydiveAudioCodec", "SkydiveCore"]),
+        .testTarget(name: "SkydiveAgentsTests", dependencies: ["SkydiveAgents", "SkydiveAgentFixture", "SkydiveCore"],
+                    exclude: ["Fixtures"]),
     ]
 )

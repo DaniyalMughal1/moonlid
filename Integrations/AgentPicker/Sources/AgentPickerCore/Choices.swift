@@ -8,6 +8,8 @@
 import Foundation
 import SkydiveCore
 
+// AgentID.openDive is SkydiveCore's: a built-in id an owner-added profile can't take.
+
 /// One thing the user can do from a card or a checklist. The host decides
 /// what each does. None grants a permission or submits a task by itself.
 public enum ChoiceAction: Hashable, Sendable {
@@ -29,10 +31,27 @@ public enum ChoiceAction: Hashable, Sendable {
     case muteSkydiveOnce
     /// Read Skydive's microphone state again and say what was found. Never presses a key.
     case checkSkydiveMic
+    /// Open Moonlid's Freefall settings on the Mac (runtime, Ollama, model).
+    case openFreefallSettings
+    /// The fully fake OpenDive walkthrough. No key, permission or network.
+    case tryOpenDiveDemo
+    /// Show what OpenDive shares with Google and ask for agreement, on the Mac.
+    case reviewOpenDiveSharing
+    /// Enter the Gemini API key on the Mac. The phone never sees it.
+    case addOpenDiveKey
+    /// Delete the stored Gemini key from this Mac's Keychain.
+    case removeOpenDiveKey
     /// Open the System Settings pane for a privacy permission. Moonlid never changes it itself.
     case openPrivacySettings(PrivacyPermission)
+    /// The owner's explicit "turn on OpenDive on this Mac".
+    case enableOpenDive
     /// Use the desktop without an AI agent and finish onboarding.
     case skipForNow
+    /// Bring an owner-approved app forward.
+    case openApp(AgentID)
+    /// Advanced: add an owner-approved app or a reviewed MCP agent profile (the host's existing flows).
+    case addApp
+    case addAgentProfile
     /// The owner looked at the Mac: the last task is no longer running.
     case confirmStopped
     case refresh
@@ -48,8 +67,17 @@ public enum ChoiceAction: Hashable, Sendable {
         case .addSkydiveTalk: "Set Up Hold to Talk"
         case .muteSkydiveOnce: "Mute Skydive Once"
         case .checkSkydiveMic: "Check Skydive Mic"
+        case .openFreefallSettings: "Open Freefall Settings"
+        case .tryOpenDiveDemo: "Try the Offline Demo"
+        case .reviewOpenDiveSharing: "Review What's Shared"
+        case .addOpenDiveKey: "Add Gemini API Key"
+        case .removeOpenDiveKey: "Remove Gemini Key"
         case .openPrivacySettings(let permission): "Open \(permission.label) Settings"
+        case .enableOpenDive: "Turn On OpenDive on This Mac"
         case .skipForNow: "Skip for Now"
+        case .openApp: "Open"
+        case .addApp: "Add App…"
+        case .addAgentProfile: "Add Agent…"
         case .confirmStopped: "I Checked: It Stopped"
         case .refresh: "Check Again"
         }
@@ -64,7 +92,10 @@ public enum ChoiceAction: Hashable, Sendable {
         case .addSkydiveTalk: "Adds Skydive's voice shortcut on this Mac. Nothing is pressed until you test it."
         case .muteSkydiveOnce: "Presses Skydive's voice shortcut once, only if Skydive reports it is listening in its tested panel."
         case .checkSkydiveMic: "Reads whether Skydive is listening. It doesn't press anything."
+        case .removeOpenDiveKey: "Deletes the key from this Mac's Keychain."
+        case .tryOpenDiveDemo: "A simulated run. Nothing is sent and nothing happens on your Mac."
         case .openPrivacySettings: "Opens System Settings. Moonlid doesn't change permissions itself."
+        case .enableOpenDive: "Only you, at this Mac, can turn it on."
         case .skipForNow: "Use the desktop now. You can choose an agent later in Settings."
         default: nil
         }
@@ -133,8 +164,10 @@ public struct AgentChoiceCard: Identifiable, Equatable, Sendable {
     public var title: String
     /// One plain sentence.
     public var sentence: String
-    /// "Through ChatGPT", "No AI".
+    /// "Cloud · Google", "On this Mac", "Through ChatGPT", "No AI".
     public var badge: String
+    /// Shown next to the badge when the agent only previews ("Preview").
+    public var previewTag: String?
     public var status: ChoiceStatus
     /// The single next action for this card.
     public var nextAction: ChoiceAction?
@@ -144,6 +177,7 @@ public struct AgentChoiceCard: Identifiable, Equatable, Sendable {
 
     public var accessibilityLabel: String {
         var parts = [title, sentence, badge]
+        if let previewTag { parts.append(previewTag) }
         parts.append("Status: \(status.label)")
         if isSelected { parts.append("Selected") }
         return parts.joined(separator: ". ")
@@ -153,11 +187,13 @@ public struct AgentChoiceCard: Identifiable, Equatable, Sendable {
 /// Titles and sentences, kept in one place.
 public enum AgentChoiceCatalog {
     public static let question = "Which agent do you want to use?"
-    public static let builtIns: [AgentID] = [.skydive, .manual]
+    public static let builtIns: [AgentID] = [.skydive, .freefall, .openDive, .manual]
 
     public static func title(for id: AgentID) -> String {
         switch id {
         case .skydive: "Skydive"
+        case .freefall: "Freefall"
+        case .openDive: "OpenDive"
         case .manual: "Just my Mac"
         default: id.rawValue
         }
@@ -166,6 +202,8 @@ public enum AgentChoiceCatalog {
     public static func sentence(for id: AgentID) -> String? {
         switch id {
         case .skydive: "Use Skydive in ChatGPT on this Mac. Hold to talk."
+        case .freefall: "Preview actions on this Mac with a local model."
+        case .openDive: "Use Gemini to control your Mac. Requires your own Gemini API key."
         case .manual: "View and control the desktop without an AI agent."
         default: nil
         }
@@ -174,10 +212,20 @@ public enum AgentChoiceCatalog {
     public static func badge(for id: AgentID) -> String? {
         switch id {
         case .skydive: "Through ChatGPT"
+        case .freefall: "On this Mac"
+        case .openDive: "Cloud · Google"
         case .manual: "No AI"
         default: nil
         }
     }
 
-
+    /// For agents the owner added (apps and MCP profiles): plain words by kind.
+    public static func sentence(for descriptor: AgentDescriptor) -> String {
+        if let builtIn = sentence(for: descriptor.id) { return builtIn }
+        switch descriptor.kind {
+        case .appProfile: return "Open \(descriptor.label) on this Mac. You use it yourself."
+        case .adapter: return "A local agent you added on this Mac."
+        case .manual, .skydive, .freefall: return descriptor.label
+        }
+    }
 }

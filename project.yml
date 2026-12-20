@@ -20,7 +20,9 @@ packages:
   # Skydive Remote: local package (availability, blackout, live speech, tray).
   SkydiveKit:
     path: SkydiveKit
-  # Moonlid: the agent picker (Skydive or just the Mac). No network dependencies.
+  # Moonlid: the agent picker, OpenDive's adapter (no provider code) and its
+  # offline demo. No network dependencies. The real OpenDive bridge is only in
+  # project-opendive.yml.
   AgentPicker:
     path: Integrations/AgentPicker
   # Connect from Anywhere: the relay client and wire format (Network.framework
@@ -112,11 +114,18 @@ targets:
         product: SkydiveCore
       - package: SkydiveKit
         product: SkydiveMac
+      # Skydive Remote: agent selection, Freefall and owner-registered adapters.
+      - package: SkydiveKit
+        product: SkydiveAgents
       # Moonlid: the agent picker on the Mac (the iPhone keeps its own selector).
       - package: AgentPicker
         product: AgentPickerCore
       - package: AgentPicker
         product: AgentPickerUI
+      - package: AgentPicker
+        product: AgentPickerMac
+      - package: AgentPicker
+        product: AgentPickerDemoKit
       - package: MoonlidRelayKit
         product: MoonlidRelayClient
       - package: MoonlidRelayKit
@@ -164,6 +173,12 @@ targets:
           </plist>
           PLIST
           plutil -lint "$plist"
+      # Skydive Remote: Freefall's runtime (scripts/bundle-freefall.sh), copied into
+      # Resources/Freefall and signed with this build's identity, before Xcode signs the app.
+      - name: Embed Freefall
+        basedOnDependencyAnalysis: false
+        script: |
+          "${PROJECT_DIR}/scripts/embed-freefall.sh"
     info:
       path: Mac/Info.plist
       properties:
@@ -176,8 +191,8 @@ targets:
         NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp", "_moonlid-mac._tcp"]
         # Connect from Anywhere's relay (Relay/README.md). Empty: no relay, as before.
         MoonlidRelayURL: "$(MOONLID_RELAY_URL)"
-        # Skydive Remote: Dictate's speech is recognized on this Mac only.
-        NSSpeechRecognitionUsageDescription: When you use Dictate text on your iPhone, your speech is turned into text on this Mac for you to review on the iPhone. Recognition stays on this Mac and nothing is kept.
+        # Skydive Remote: speech for agents that take text is recognized on this Mac only.
+        NSSpeechRecognitionUsageDescription: When you hold to talk to an agent such as Freefall, or use Dictate text on your iPhone, your speech is turned into text on this Mac for you to review on the iPhone. Recognition stays on this Mac and nothing is kept.
         LSApplicationCategoryType: public.app-category.utilities
         # The receiver role keeps its own identity and pins (see
         # ReceiverRoleConfiguration / TrustStore.receiverRole).
@@ -589,6 +604,8 @@ targets:
       - Shared/PerformanceLabRun.swift
       - Mac/PerformanceLabRunController.swift
       - Mac/PerformanceLabSynthetic.swift
+      # Moonlid: OpenDive's key source, settings and build gate (fake Keychain in tests).
+      - Mac/OpenDiveMacSupport.swift
       # The menu bar's keep-awake menu (model, renderer, ticker) and its app/download watches.
       - Mac/KeepAwakeMenu.swift
       - Mac/KeepAwakeConditions.swift
@@ -609,6 +626,8 @@ targets:
         product: SkydiveCore
       - package: AgentPicker
         product: AgentPickerCore
+      - package: AgentPicker
+        product: AgentPickerMac
       # Receiver Swift6-B1: TrustStore.swift (added above for
       # ReceiverUISinkTests' real StreamReceiver) needs the same
       # certificate/ASN.1 packages `OpenSidecarMac` links.

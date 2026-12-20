@@ -92,6 +92,7 @@ public struct PickerFlow: Equatable, Sendable {
     public enum Screen: Equatable, Sendable {
         case choose
         case setup(AgentID)
+        case openDiveDemo
     }
 
     public let mode: Mode
@@ -99,6 +100,7 @@ public struct PickerFlow: Equatable, Sendable {
     private var history: [Screen] = []
     /// What the user picked on this screen (onboarding shows no checkmark until they do).
     public private(set) var picked: AgentID?
+    public var showAdvanced = false
 
     public init(mode: Mode) { self.mode = mode }
 
