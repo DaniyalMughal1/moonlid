@@ -273,12 +273,12 @@ final class QUICSecureTransportTests: XCTestCase {
         let verdict = state.acceptHello(
             generation: 1, intendedPeerID: "device-A", claimedPeerID: "device-B",
             authenticatedSPKI: authenticated, currentPinnedSPKI: authenticated,
-            receiverSupportsInvitations: true, needsSenderApproval: false)
+            needsSenderApproval: false)
         XCTAssertEqual(verdict, .rejected(.identityMismatch))
         let wrongKey = state.acceptHello(
             generation: 1, intendedPeerID: "device-A", claimedPeerID: "device-A",
             authenticatedSPKI: authenticated, currentPinnedSPKI: server.spki,
-            receiverSupportsInvitations: true, needsSenderApproval: false)
+            needsSenderApproval: false)
         XCTAssertNotEqual(wrongKey, .firstConnection)
         XCTAssertFalse(state.isAdmitted)
     }

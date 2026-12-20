@@ -88,7 +88,6 @@ struct WindowFrameNotice: Equatable, Sendable {
         case .offscreen: return String(localized: "The window is minimized, hidden or on another Space on the Mac.")
         case .stageStrip: return String(localized: "The window is in Stage Manager’s side strip. Show it on the Mac first.")
         case .missionControl: return String(localized: "Mission Control is open on the Mac. Close it and try again.")
-        case .privacyShield: return String(localized: "The Mac is asking for its password to remove the Privacy Shield. Try again after that.")
         case .control: return String(localized: "Resizing Mac windows needs control of the Mac. Use Request Control first.")
         case .accessibility: return String(localized: "The Mac needs Accessibility permission for Moonlid to resize windows.")
         case .failed:
@@ -207,11 +206,6 @@ struct WorkspaceStateMessage: Equatable, Sendable {
     /// Whether the Mac can switch it: "ready", "setup" (the owner hasn't made the two shortcuts on
     /// the Mac yet) or "failed" (macOS didn't apply the last change). nil: an older Mac, never offered.
     var stageManagerControl: String?
-    /// The last Add to Current Stage (for 8 s): the window and "added", "notInStrip", "ambiguous",
-    /// "accessibility" or "failed".
-    var stageAdd: StageAddReply?
-    /// The Mac can add a strip window to the current stage (off until it is shown to work).
-    var stageAddAvailable = false
     /// Mission Control is open on the Mac: macOS pauses window pictures until it closes.
     var missionControlOpen = false
     /// Windows this receiver holds (`watch`) that closed on the Mac (PROTOCOL.md 6.10 `gone`).
@@ -224,7 +218,6 @@ struct WorkspaceHeldWindow: Hashable, Sendable {
     var generation: UInt64
 }
 
-struct StageAddReply: Equatable, Sendable { let window: UInt32; let result: String }
 
 /// Where this device's last display arrangement request is (PROTOCOL.md 6.10).
 enum DisplayArrangeStatus: Equatable, Sendable {
@@ -251,8 +244,6 @@ enum WorkspaceEvent: Sendable {
     case features(Set<String>)
     /// The Mac locked or unlocked its screen (`macLockState`).
     case macLock(MacLockNotice)
-    /// The Mac's Privacy Shield covers its own screens while this device is connected (welcome).
-    case privacyShield(Bool)
     case mode(window: Bool)
     case catalog(WorkspaceCatalogMessage)
     case state(WorkspaceStateMessage)
@@ -271,6 +262,8 @@ enum WorkspaceEvent: Sendable {
     case closeResult(windowID: UInt32, result: WindowCloseResult)
     /// Lock This Mac (PROTOCOL.md 6.16).
     case lockResult(LockMacResult)
+    /// Sleep Mac (PROTOCOL.md 6.16b).
+    case sleepResult(req: Int?, SleepMacResult)
     /// Fill Window on Mac / Restore Previous Size on Mac (PROTOCOL.md 6.10).
     case frameResult(WindowFrameReply)
     /// Display arrangement (PROTOCOL.md 6.10): where the Mac is with an arrangement request.
@@ -366,10 +359,6 @@ enum WorkspaceEvent: Sendable {
                                                 rejected: rejected, stageManager: obj["stageManager"] as? Bool ?? false,
                                                 stageManagerOn: (obj["stageManagerState"] as? String).flatMap { $0 == "on" ? true : $0 == "off" ? false : nil },
                                                 stageManagerControl: str(obj, "stageManagerControl", 16),
-                                                stageAdd: (obj["stageAdd"] as? [String: Any]).flatMap { a in
-                                                    u32(a, "window").flatMap { w in str(a, "result", 16).map { StageAddReply(window: w, result: $0) } }
-                                                },
-                                                stageAddAvailable: obj["stageAddAvailable"] as? Bool ?? false,
                                                 missionControlOpen: obj["missionControl"] as? String == "open",
                                                 gone: (obj["gone"] as? [[String: Any]] ?? []).prefix(128).compactMap { g in
                                                     u32(g, "window").flatMap { w in u64(g, "gen").map { WorkspaceHeldWindow(window: w, generation: $0) } }
@@ -411,6 +400,8 @@ enum WorkspaceEvent: Sendable {
             return .closeResult(windowID: id, result: r)
         case LockMacWire.result:
             return str(obj, "result", 32).flatMap(LockMacResult.init(rawValue:)).map { .lockResult($0) }
+        case SleepMacWire.result:
+            return str(obj, "result", 32).flatMap(SleepMacResult.init(rawValue:)).map { .sleepResult(req: obj["req"] as? Int, $0) }
         case WindowFrameWire.result:
             return WindowFrameReply.parse(obj).map { .frameResult($0) }
         case WireMessage.displayArrangeState:
@@ -708,9 +699,6 @@ final class WorkspaceModel: ObservableObject {
     /// Auto-Pan views the Mac reported, each with the pane source it described when it arrived:
     /// a later tab switch (or a display taking another's id) never inherits it.
     private var followedViews: [String: (source: WorkspaceSource, view: WorkspaceFollowedView)] = [:]
-    /// Shown for a few seconds after each connection: whether the Mac's Privacy Shield is on.
-    @Published private(set) var privacyShieldNotice: Bool?
-    private var privacyNoticeClear: DispatchWorkItem?
     @Published private(set) var catalog: WorkspaceCatalogMessage?
     @Published private(set) var trackpadPeekSupported = false
     @Published private(set) var trackpadPeekCatalog: WorkspaceCatalogMessage?
@@ -820,6 +808,10 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var lockMacStatus: LockMacStatus?
     enum LockMacStatus: Equatable { case locking, done(LockMacResult) }
     private var lockRequest = 0
+    /// The Mac advertised Sleep Mac (v0.3 Macs; cleared on disconnect).
+    @Published private(set) var canSleepMac = false
+    @Published private(set) var sleepFlow = SleepMacFlow()
+    private var sleepRequest = 0
     /// Windows asked to close that the Mac hasn't answered for yet.
     @Published private(set) var closingWindows: Set<UInt32> = []
     /// What happened to the last Close Window (shown briefly over Stage Peek).
@@ -1078,12 +1070,6 @@ final class WorkspaceModel: ObservableObject {
             requestShownIcons()
         case .macLock(let notice):
             macLockChanged(locked: notice.isLocked)
-        case .privacyShield(let on):
-            privacyShieldNotice = on
-            privacyNoticeClear?.cancel()
-            let clear = DispatchWorkItem { [weak self] in self?.privacyShieldNotice = nil }
-            privacyNoticeClear = clear
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: clear)
         case .features(let f):
             available = f.contains(WindowWorkspaceWire.welcomeFeature)
             files.setAvailable(f.contains(RemoteFilesWire.welcomeFeature))
@@ -1099,6 +1085,7 @@ final class WorkspaceModel: ObservableObject {
             validatePendingWindowShow()
             publish()
             canLockMac = f.contains(LockMacWire.welcomeFeature)
+            canSleepMac = f.contains(SleepMacWire.welcomeFeature)
             canArrangeDisplays = f.contains(DisplayArrangeWire.welcomeFeature)
             trackpadPeekSupported = f.contains(TrackpadStagePeekWire.textOnlyFeature)
             if !trackpadPeekSupported { clearTrackpadPeek() }
@@ -1260,6 +1247,8 @@ final class WorkspaceModel: ObservableObject {
             finishClose(id, result: result)
         case .lockResult(let result):
             lockMacStatus = .done(result)
+        case .sleepResult(let req, let result):
+            if let req { sleepFlow.received(req: req, result: result) }
         case .frameResult(let reply):
             finishWindowFrame(reply)
         case .displayArrange(let message):
@@ -1300,6 +1289,7 @@ final class WorkspaceModel: ObservableObject {
             localTrackpadFocus = nil
             supportsOffscreenRestore = false
             canLockMac = false; lockMacStatus = nil
+            canSleepMac = false; sleepFlow.connectionLost()
             canResizeWindowsOnMac = false; windowFramePending = []; windowFrameAsked = [:]
             windowFrameNoticeClear?.cancel(); windowFrameNotice = nil
             displayArrangeDisconnected()
@@ -1921,8 +1911,6 @@ final class WorkspaceModel: ObservableObject {
         for id in Array(viewEpochs.keys) where layout.tiles[id] == nil { viewEpochs[id] = nil; viewSignatures[id] = nil }
     }
 
-    func resetZoom(_ id: String) { edit { $0.zooming(id, to: nil) } }
-
     /// Two-finger double-tap: this pane back to 1x Fit, centred, no rotation. Other panes untouched.
     func resetView(_ id: String) {
         edit { l in
@@ -2067,26 +2055,6 @@ final class WorkspaceModel: ObservableObject {
         case .allowed: return .open
         case .requestsDisabled: return .unavailable
         default: return .requestControl
-        }
-    }
-
-    /// A window macOS keeps paused (Stage Manager's strip): bring it forward on the Mac (control).
-    /// Add to Current Stage: Stage Manager's own action on the strip item holding this pane's
-    /// window (needs control; the Mac answers in its state).
-    func addToStage(_ id: String) {
-        guard let source = layout.tiles[id]?.source, !source.isDisplay, let gen = generation(source) else { return }
-        _ = send(["type": WireMessage.windowAction, "action": "addToStage", "window": Int(source.windowID), "gen": Int(gen)])
-    }
-
-    /// What the Mac said about the last Add to Current Stage for this pane's window, if it failed.
-    func stageAddProblem(_ id: String) -> String? {
-        guard let source = layout.tiles[id]?.source, let add = remote?.stageAdd, add.window == source.windowID else { return nil }
-        switch add.result {
-        case "added": return nil
-        case "accessibility": return String(localized: "The Mac can't do that: turn on Moonlid in System Settings ▸ Privacy & Security ▸ Accessibility on the Mac.")
-        case "notInStrip": return String(localized: "That window isn't in Stage Manager's side strip any more.")
-        case "ambiguous": return String(localized: "Stage Manager lists that window twice; add it on the Mac.")
-        default: return String(localized: "macOS didn't add it to the stage. Try again, or add it on the Mac.")
         }
     }
 
@@ -2884,6 +2852,25 @@ final class WorkspaceModel: ObservableObject {
     }
 
     func clearLockMacStatus() { if lockMacStatus != .locking { lockMacStatus = nil } }
+
+    // MARK: Sleep Mac (PROTOCOL.md 6.16b; decisions in SleepMacFlow)
+
+    /// Sleep Mac was tapped: the confirmation, or why it can't. Sends nothing.
+    func beginSleepMac() { sleepFlow.begin(canSleep: canSleepMac, controlGranted: canControlMac) }
+
+    func cancelSleepMac() { sleepFlow.cancel() }
+
+    func clearSleepMac() { sleepFlow.clear() }
+
+    /// Confirmed: one request. Never resent by itself; only the Mac's answer counts as success.
+    func confirmSleepMac() {
+        sleepRequest += 1
+        guard canSleepMac, let req = sleepFlow.confirm(req: sleepRequest) else { return }
+        guard send(["type": SleepMacWire.request, "req": req]) else { sleepFlow.connectionLost(); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + SleepMacFlow.timeout) { [weak self] in
+            self?.sleepFlow.timedOut(req: req)
+        }
+    }
 
     // MARK: Display arrangement (PROTOCOL.md 6.10)
 

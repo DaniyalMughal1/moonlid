@@ -1,0 +1,32 @@
+# /etc/systemd/system/moonlid-relay.service
+# The relay on 127.0.0.1:8787, behind Caddy. See Relay/README.md.
+[Unit]
+Description=Moonlid relay (Connect from Anywhere)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=moonlid-relay
+StateDirectory=moonlid-relay
+ExecStart=/usr/local/bin/moonlid-relay --host 127.0.0.1 --port 8787 --revocations /var/lib/moonlid-relay/revocations
+Restart=always
+RestartSec=2
+LimitNOFILE=8192
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+# TLS (wss:// on 443) in front of moonlid-relay. Caddy gets and renews the
+# certificate by itself. Replace the domain, or set RELAY_DOMAIN (Compose).
+{$RELAY_DOMAIN:relay.example.net} {
+	# Only the relay's own paths reach it (also under a path prefix).
+	@relay path */v1/control */v1/stream */healthz
+	handle @relay {
+		# Compose: the relay container; systemd: 127.0.0.1:8787.
+		reverse_proxy {$RELAY_UPSTREAM:127.0.0.1:8787} {
+			# Forward each WebSocket message at once.
+			flush_interval -1
+		}
+	}
+	handle {
+		respond 404
+	}
+	# No `log` directive on purpose: Caddy then keeps no access log, which
+	# would hold the devices' IP addresses.
+}

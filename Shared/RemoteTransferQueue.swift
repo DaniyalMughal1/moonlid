@@ -92,7 +92,7 @@ final class RemoteTransferQueue: ObservableObject {
     private var jobs: [UUID: Job] = [:]
     private var ticker: Task<Void, Never>?
 
-    static var cacheDirectory: URL {
+    nonisolated static var cacheDirectory: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("RemoteFinder", isDirectory: true)
     }
 

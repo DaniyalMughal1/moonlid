@@ -213,19 +213,34 @@ enum DirectTouchStyle: String, Codable, CaseIterable, Identifiable {
     /// The original Direct Touch: the finger is the pointer (tap-then-hold
     /// to drag), with Smart Touch if enabled.
     case classic
+    /// For the Simulator app on the Mac: one finger presses at once, drags and
+    /// releases (a cancelled touch releases where it was). A second finger lifts
+    /// it, so two fingers stay scroll and local zoom. Mouse events, not multi-touch.
+    case simulator
 
     var id: String { rawValue }
     var title: String {
         switch self {
         case .natural: return String(localized: "Natural Touch", comment: "Touch style: macOS-style touch (swipe scrolls).")
         case .classic: return String(localized: "Classic", comment: "Touch style: the original mouse-style Direct Touch.")
+        case .simulator: return String(localized: "Simulator", comment: "Touch style: one finger is one touch in the Simulator app.")
         }
     }
     var explanation: String {
         switch self {
         case .natural: return String(localized: "Swipe to scroll, press to drag, pinch to zoom.")
         case .classic: return String(localized: "Familiar mouse-style control, ideal for precise dragging.")
+        case .simulator: return String(localized: "For the Simulator app on your Mac: your finger presses, drags and lifts there right away, so swipes scroll the simulated app. Two fingers still scroll the Mac or zoom your view. It's one mouse pointer, not true multi-touch.")
         }
+    }
+}
+
+/// Simulator touch style helpers. Touches travel as normalized points (after the
+/// viewport's zoom and letterboxing); the Mac places them in its own display points,
+/// so a Retina display's pixel scale never shifts where a touch lands.
+enum SimulatorTouch {
+    static func macPoint(_ normalized: CGPoint, displayPoints: CGSize) -> CGPoint {
+        CGPoint(x: normalized.x * displayPoints.width, y: normalized.y * displayPoints.height)
     }
 }
 
@@ -394,6 +409,9 @@ final class PointerGestureEngine {
     private(set) var touchStyle: DirectTouchStyle = .classic
 
     private var naturalIsActive: Bool { touchStyle == .natural && inputMode == .direct }
+    private var simulatorIsActive: Bool { touchStyle == .simulator && inputMode == .direct }
+    /// Simulator style: fingers of a two-finger gesture, ignored until they lift.
+    private var simulatorIgnored = Set<AnyHashable>()
 
     /// Natural Touch click counting: the last click's count, touch-down view
     /// point and lift time. Only ever set by a Natural tap.
@@ -552,6 +570,7 @@ final class PointerGestureEngine {
     /// Feed one raw touch sample. Returns the ordered commands to send.
     @discardableResult
     func handle(_ sample: PointerTouchSample) -> [PointerCommand] {
+        if simulatorIsActive { return simulatorHandle(sample) }
         switch sample.phase {
         case .began: return began(sample)
         case .moved: return moved(sample)
@@ -1639,6 +1658,35 @@ final class PointerGestureEngine {
     /// gesture cancellation — see `cancelActiveInput` parity on the Mac
     /// side (`InputInjector.cancelActiveInputLocked`). Idempotent.
     @discardableResult
+    /// Simulator style: one finger is one simulated touch.
+    private func simulatorHandle(_ sample: PointerTouchSample) -> [PointerCommand] {
+        switch sample.phase {
+        case .began:
+            if mode == .leftDragHeld, let held = anchorID {
+                // A second finger: the simulated finger lifts; two fingers are scroll or local zoom.
+                heldMouseButton = nil
+                resetToIdle()
+                simulatorIgnored.formUnion([held, sample.id])
+                return [.mouseUp(button: .left, clickCount: 1)]
+            }
+            if !simulatorIgnored.isEmpty {
+                simulatorIgnored.insert(sample.id)
+                return []
+            }
+            guard mode == .idle, let point = sample.normalized else { return [] }
+            return beginLeftDrag(id: sample.id, pressAt: point, current: nil, clickCount: 1)
+        case .moved:
+            guard mode == .leftDragHeld, anchorID == sample.id, let point = sample.normalized else { return [] }
+            return [.moveAbsolute(x: Double(point.x), y: Double(point.y))]
+        case .ended, .cancelled:
+            if simulatorIgnored.remove(sample.id) != nil { return [] }
+            guard mode == .leftDragHeld, anchorID == sample.id else { return [] }
+            heldMouseButton = nil
+            resetToIdle()
+            return [.mouseUp(button: .left, clickCount: 1)]
+        }
+    }
+
     func releaseHeld() -> [PointerCommand] {
         guard let button = heldMouseButton else { return [] }
         heldMouseButton = nil
@@ -1655,6 +1703,7 @@ final class PointerGestureEngine {
     }
 
     private func resetToIdle() {
+        simulatorIgnored.removeAll()
         mode = .idle
         anchorID = nil
         anchorNormalized = nil
@@ -1693,9 +1742,8 @@ final class PointerGestureEngine {
 /// magnitude each update and fires whatever commands come back, in whichever
 /// direction they're returned.
 ///
-/// One deterministic routing path only — this replaces continuous native
-/// gesture injection (`sendNativeAppGesture`) for App mode, never runs
-/// alongside it. Positive `direction` on the returned `AppGestureCommandFire`
+/// One deterministic routing path only (macOS has no public way to inject a
+/// pinch or rotate into another app). Positive `direction` on the returned `AppGestureCommandFire`
 /// corresponds to "outward"/"clockwise" (Zoom In / Rotate Right); negative to
 /// "inward"/"counter-clockwise" (Zoom Out / Rotate Left).
 struct AppGestureCommandAccumulator {

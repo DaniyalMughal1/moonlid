@@ -1,1 +1,0 @@
-<think>The user wants something done. I will think about it and never write a command.</think>

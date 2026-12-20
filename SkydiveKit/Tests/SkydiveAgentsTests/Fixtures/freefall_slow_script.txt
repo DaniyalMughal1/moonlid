@@ -1,4 +1,0 @@
-say "long dry run for the stop test"
-wait 9000
-wait 9000
-done "should not be reached when stopped"

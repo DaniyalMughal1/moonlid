@@ -10,7 +10,6 @@
 
 import AppKit
 import SwiftUI
-import Sparkle
 
 // Plain AppKit lifecycle rather than a SwiftUI `App`: a `WindowGroup` sizes
 // its window itself and hands out File > New; the Settings window here is
@@ -29,10 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         withExtendedLifetime(delegate) { app.run() }
     }
 
-    // Moonlid: never started and no feed (project.yml), so no MeowDisplay
-    // release can replace this build; Check for Updates stays disabled.
-    let updater = SPUStandardUpdaterController(
-        startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
+    // Moonlid has no updater, so no MeowDisplay release can replace this build.
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMainMenu()
@@ -71,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showSettings() {
         // AppKit delegate callbacks and the onNeedsAttention hook run on the main thread.
         let controller = MainActor.assumeIsolated { ReceiverController.shared }
-        ReceiverSettingsWindow.show(controller: controller, updater: updater)
+        ReceiverSettingsWindow.show(controller: controller)
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -89,10 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: String(localized: "Settings…"),
                         action: #selector(showSettings), keyEquivalent: ",").target = self
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: String(localized: "Check for Updates…"),
-                        action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
-                        keyEquivalent: "").target = updater
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: String(localized: "Hide Moonlid Receiver"),
                         action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")

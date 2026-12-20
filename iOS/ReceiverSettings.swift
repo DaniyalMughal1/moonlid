@@ -164,7 +164,9 @@ struct SettingsView: View {
                 if let demo { demo.setInputAllowed(allowed) } else { receiver.requestAllowInput(allowed) }
             }
         case .gestures:
-            GestureSettingsPage(controlStore: controlStore)
+            GestureSettingsPage(controlStore: controlStore, send: { [demo] gesture in
+                if let demo { demo.sendGesture(name: gesture.rawValue) } else { receiver.sendGesture(name: gesture.rawValue) }
+            })
         case .controls:
             ControlSettingsPage(controlStore: controlStore, haptics: haptics)
         case .audio:
@@ -329,6 +331,14 @@ private struct GeneralSettingsPage: View {
             } footer: {
                 Text("While you watch a Mac's screen, this \(deviceKind) doesn't lock by itself. On Home, in Settings, in the background, or when a lost connection hasn't come back within 30 seconds, Auto-Lock works as usual.")
             }
+            Section {
+                AgentAlertSettingsRow()
+                    .settingsAnchor("agentAlerts")
+            } footer: {
+                Text("Hear when Claude Code or Codex on your Mac needs you, with or without the stream.")
+            }
+            AppLockSettingsSection()
+            WatchSettingsSection()
         }
         .navigationTitle(MobileSettingsCategory.general.title)
     }
@@ -375,7 +385,7 @@ private struct DisplaySettingsPage: View {
                     Toggle("Video", isOn: Binding(
                         get: { receiver.videoEnabled },
                         set: { receiver.requestVideoEnabled($0, preserveCaptureMode: true) }))
-                        .disabled(!receiver.connected || !receiver.macSupportsVideoControl)
+                        .disabled(!receiver.connected || !receiver.macSupported)
                     SettingNote("Turning video off makes the receiver a trackpad. Turn Video on to return to your display or window layout.")
                 }
                 .settingsAnchor("video")
@@ -450,7 +460,7 @@ private struct DisplaySettingsPage: View {
                 }
             }
             .disabled(!receiver.connected
-                      || receiver.macProtocolVersion < WireProtocol.displayModeWireVersion
+                      || !receiver.macSupported
                       || receiver.pendingDisplayMode != nil)
             .settingsAnchor("displayMode")
             if let pendingMode = receiver.pendingDisplayMode {
@@ -458,12 +468,10 @@ private struct DisplaySettingsPage: View {
                     ProgressView()
                 }
             }
-            if confirmedMode == .mirror,
-               receiver.macProtocolVersion >= WireProtocol.mirrorDisplayWireVersion {
+            if confirmedMode == .mirror, receiver.macSupported {
                 mirrorDisplaySourcePicker
             }
-            if confirmedMode == .extend,
-               receiver.macProtocolVersion >= WireProtocol.extendShapeWireVersion {
+            if confirmedMode == .extend, receiver.macSupported {
                 extendShapePicker
             }
         } else {
@@ -651,7 +659,7 @@ private struct DisplaySettingsPage: View {
     /// reachable right now.
     @ViewBuilder
     private var maxFPSSection: some View {
-        if receiver.macProtocolVersion >= WireProtocol.maxFPSWireVersion {
+        if receiver.macSupported {
             Section {
                 if let confirmed = receiver.confirmedMaxFPS {
                     let current = receiver.pendingMaxFPS ?? confirmed
@@ -764,15 +772,13 @@ private struct InputSettingsPage: View {
                 switch controlStore.sessionInputState {
                 case .off, .notAllowed:
                     Button(isDemo ? String(localized: "Request Control (Demo)") : String(localized: "Request Control")) {
-                        controlStore.noteInputTurnedOffByUser(false)
-                        requestInput(true)
+                        controlStore.requestControl(requestInput)
                     }
                 case .requesting:
                     EmptyView()
                 case .allowed:
                     Button(isDemo ? String(localized: "Turn Off Control (Demo)") : String(localized: "Turn Off"), role: .destructive) {
-                        controlStore.noteInputTurnedOffByUser(true)
-                        requestInput(false)
+                        controlStore.turnOffControl(requestInput)
                     }
                 case .requestsDisabled:
                     SettingNote("This Mac isn't accepting control requests from this device right now. Enable it from the Mac's Input settings.")
@@ -807,9 +813,16 @@ private struct InputSettingsPage: View {
                     .adaptivePickerStyle()
                     .settingsAnchor("touchStyle")
                     .accessibilityIdentifier("touchStylePicker")
-                    Text(controlStore.preferences.touchStyle == .natural
-                         ? "Tap to click, swipe to scroll, press then move to drag, touch and hold to right-click. Pinch follows the Pinch setting in Gestures."
-                         : "The finger is the pointer: tap to click, tap then hold to drag. Choose Natural Touch for macOS-style touch.")
+                    Group {
+                        switch controlStore.preferences.touchStyle {
+                        case .natural:
+                            Text("Tap to click, swipe to scroll, press then move to drag, touch and hold to right-click. Pinch follows the Pinch setting in Gestures.")
+                        case .classic:
+                            Text("The finger is the pointer: tap to click, tap then hold to drag. Choose Natural Touch for macOS-style touch.")
+                        case .simulator:
+                            Text(DirectTouchStyle.simulator.explanation)
+                        }
+                    }
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     if controlStore.preferences.touchStyle == .classic {
@@ -933,9 +946,33 @@ private struct InputSettingsPage: View {
 
 private struct GestureSettingsPage: View {
     @ObservedObject var controlStore: ReceiverControlStore
+    /// Sends one Mac gesture, the same as the fingers would (GestureGuide).
+    var send: (ReceiverGesture) -> Void = { _ in }
 
     var body: some View {
         SettingsForm {
+            Section {
+                ForEach(GestureGuide.macEntries) { entry in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.title)
+                            Text(entry.fingers).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Send") { send(entry.gesture) }
+                            .buttonStyle(.bordered)
+                            .disabled(!controlStore.preferences.allowInput)
+                            .accessibilityLabel(Text("Send \(entry.title) to the Mac"))
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("gestureGuide.\(entry.id)")
+                }
+            } header: {
+                Text("Mac Gestures")
+            } footer: {
+                Text(GestureGuide.zoomNote(pinchTarget: controlStore.preferences.pinchTarget))
+                    .accessibilityIdentifier("gestureGuideZoomNote")
+            }
             Section {
                 targetPicker("Pinch / Zoom", \.pinchTarget)
                     .settingsAnchor("pinch")
@@ -1383,7 +1420,7 @@ private struct AudioSettingsPage: View {
                             controlStore.update { $0.audioPreferred = value }
                             receiver.requestAudioEnabled(value)
                         }))
-                        .disabled(!receiver.connected || !receiver.macSupportsAudio)
+                        .disabled(!receiver.connected || !receiver.macSupported)
                         .settingsAnchor("audio")
                     SettingNote("Plays a copy of what the Mac is playing. It keeps playing there too — this never changes the Mac's output device.")
                 }
@@ -1471,12 +1508,18 @@ private struct ConnectionSettingsPage: View {
                     }
                 }
             }
+            if let peerID = receiver.connectedMacPeerID {
+                ConnectFromAnywhereSection(
+                    peerID: peerID,
+                    macName: TrustStore.shared.pinnedPeers().first { $0.peerID == peerID }?.displayName
+                        ?? String(localized: "your Mac"))
+            }
             Section {
                 Label("USB: plug in the cable, run the Mac app — it connects automatically through the wire (lowest latency).",
                       systemImage: "cable.connector")
                 Label("Wi-Fi: both devices on the same network, then pick this \(deviceKind) in the Mac app's Connection menu.",
                       systemImage: "wifi")
-                Label("Remote: on another network, turn on Tailscale on both devices and save the Mac's address in Remote Access.",
+                Label("Remote: on another network, turn on Connect from Anywhere above (when your Mac has a relay), or turn on Tailscale on both devices and save the Mac's address in Remote Access.",
                       systemImage: "network")
                 Label("Rotate the \(deviceKind) for a vertical second monitor.",
                       systemImage: "rectangle.portrait.rotate")

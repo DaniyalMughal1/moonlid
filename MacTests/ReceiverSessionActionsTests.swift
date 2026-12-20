@@ -41,6 +41,23 @@ final class ReceiverSessionActionsTests: XCTestCase {
                        [.backToHome, .disconnect])
     }
 
+    func testSleepMacSitsBesideLockMacOnlyWhenTheMacOffersIt() {
+        XCTAssertEqual(ReceiverSessionActionsPolicy.actions(surfaceRetained: true, presentation: .session,
+                                                            canLockMac: true, canSleepMac: true),
+                       [.backToHome, .lockMac, .sleepMac, .disconnect])
+        XCTAssertEqual(ReceiverSessionActionsPolicy.actions(surfaceRetained: true, presentation: .session,
+                                                            canLockMac: true, canSleepMac: false),
+                       [.backToHome, .lockMac, .disconnect], "an older Mac: no Sleep Mac")
+    }
+
+    func testChoosingSleepMacKeepsTheOverlayUpForItsConfirmation() {
+        var state = ReceiverSessionActionsState()
+        _ = state.open(keyboardActive: false)
+        XCTAssertEqual(state.choose(.sleepMac), .sleepMac)
+        XCTAssertTrue(state.isPresented)
+        XCTAssertFalse(state.surfaceInteractive(.session))
+    }
+
     func testChoosingLockMacKeepsTheOverlayUp() {
         var state = ReceiverSessionActionsState()
         XCTAssertNil(state.choose(.lockMac), "nothing to choose while closed")
@@ -57,7 +74,7 @@ final class ReceiverSessionActionsTests: XCTestCase {
         var state = ReceiverSessionActionsState()
         func reaches() -> Bool {
             BlockedInputAttemptPolicy.inputReachesMac(sessionLive: true, localAllow: true,
-                                                      macPV: WireProtocol.allowInputWireVersion, macState: .allowed,
+                                                      macPV: WireProtocol.version, macState: .allowed,
                                                       surfaceInteractive: state.surfaceInteractive(.session))
         }
         XCTAssertTrue(reaches())

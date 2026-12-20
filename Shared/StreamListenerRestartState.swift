@@ -32,10 +32,6 @@ struct StreamListenerRestartState {
         restartBackoff = 0.5
     }
 
-    mutating func listenerStopped() {
-        listenerStarting = false
-    }
-
     mutating func scheduleRestart(after requestedDelay: TimeInterval = 0) -> ScheduledRestart? {
         guard !restartPending else { return nil }
         restartPending = true

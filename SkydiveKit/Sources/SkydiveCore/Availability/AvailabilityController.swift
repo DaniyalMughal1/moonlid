@@ -45,6 +45,16 @@ public final class AvailabilityController {
     public private(set) var lastEnd: AvailabilityEndReason?
     /// True when the current session was resumed after the app restarted in the same boot.
     public private(set) var resumedAfterRestart = false
+    /// What else ends the current session (an app instance, a download), owned by `generation`.
+    public private(set) var condition: SessionCondition?
+    /// Where the current session was started, when known.
+    public private(set) var trigger: SessionTrigger?
+    /// Allow Display Sleep. Off, an active session also holds the separate display assertion.
+    public private(set) var allowDisplaySleep = true
+    /// macOS refused the display assertion the last time it was asked for.
+    public private(set) var displayHoldRefused = false
+    /// Whether the separate display-awake assertion is held right now.
+    public var displayHeldAwake: Bool { displayHold?.isHeld ?? false }
 
     public var onChange: ((AvailabilityState) -> Void)?
     /// Outstanding restorations owned by other components (brightness journal,
@@ -52,6 +62,8 @@ public final class AvailabilityController {
     public var outstandingRestorations: () -> [PendingRestoration] = { [] }
 
     private let hold: any AvailabilityHold
+    /// Keeps the display from idle sleep, scoped to a session and to Allow Display Sleep being off.
+    private let displayHold: (any AvailabilityHold)?
     private let scheduler: any AvailabilityTimerScheduling
     private let store: any AvailabilityRecordStoring
     private let now: () -> Date
@@ -60,12 +72,14 @@ public final class AvailabilityController {
 
     public init(
         hold: any AvailabilityHold,
+        displayHold: (any AvailabilityHold)? = nil,
         scheduler: any AvailabilityTimerScheduling,
         store: any AvailabilityRecordStoring,
         now: @escaping () -> Date = Date.init,
         bootSessionID: @escaping () -> String
     ) {
         self.hold = hold
+        self.displayHold = displayHold
         self.scheduler = scheduler
         self.store = store
         self.now = now
@@ -75,8 +89,9 @@ public final class AvailabilityController {
     // MARK: Starting and switching
 
     /// Explicit local start. `power` and `policy` gate the start; nothing
-    /// starts on its own.
-    public func start(_ choice: DurationChoice, power: PowerSnapshot, policy: PowerPolicy) throws {
+    /// starts on its own. `condition` also ends it (an app quitting, a download ending).
+    public func start(_ choice: DurationChoice, condition: SessionCondition? = nil, trigger: SessionTrigger? = nil,
+                      power: PowerSnapshot, policy: PowerPolicy) throws {
         guard !state.isActive else { throw AvailabilityError.alreadyActive }
         let duration = try choice.duration()
         if case .failure(let error) = SafetyPolicy.canStart(power, policy: policy) { throw error }
@@ -86,16 +101,56 @@ public final class AvailabilityController {
         sessionID = UUID()
         resumedAfterRestart = false
         lastEnd = nil
+        self.condition = condition
+        self.trigger = trigger
+        defer { reconcileDisplayHold() }
         try apply(duration: duration, since: since)
     }
 
     /// Changes the duration of the running session in place: the hold is
-    /// never released in between, video is not touched.
+    /// never released in between, video is not touched. Any condition goes with the old choice.
     public func switchDuration(to choice: DurationChoice) throws {
+        try replace(with: choice, condition: nil)
+    }
+
+    /// Replaces the running session's duration and condition in place: the same hold (never
+    /// released in between, never a second one) under a new generation, so the old timer and the
+    /// old condition's watcher can no longer end it. A timed choice counts from now.
+    public func replace(with choice: DurationChoice, condition: SessionCondition?) throws {
         guard let since = state.since else { throw AvailabilityError.notActive }
         let duration = try choice.duration()
-        // A timed choice counts from the moment of the switch, not the original start.
+        self.condition = condition
+        defer { reconcileDisplayHold() }
         try apply(duration: duration, since: since, timedFrom: now())
+    }
+
+    /// The current session's condition ended it. Only the generation that armed the watcher
+    /// can: a stale watcher (the session was replaced or ended meanwhile) does nothing.
+    @discardableResult
+    public func conditionEnded(generation armed: UInt64, reason: String) -> Bool {
+        guard armed == generation, state.isActive, condition != nil else { return false }
+        end(.conditionEnded(reason))
+        return true
+    }
+
+    // MARK: Display sleep
+
+    /// Allow Display Sleep. Unchecked during a session, the display assertion is taken now; checked
+    /// (or at the session's end, for any reason), it is released.
+    public func setAllowDisplaySleep(_ allow: Bool) {
+        allowDisplaySleep = allow
+        reconcileDisplayHold()
+    }
+
+    private func reconcileDisplayHold() {
+        guard let displayHold else { return }
+        let wanted = state.isActive && !allowDisplaySleep
+        if wanted {
+            if !displayHold.isHeld { displayHoldRefused = !displayHold.acquire() }
+        } else {
+            if displayHold.isHeld { displayHold.release() }
+            displayHoldRefused = false
+        }
     }
 
     private func apply(duration: TimeInterval?, since: Date, timedFrom: Date? = nil) throws {
@@ -107,12 +162,14 @@ public final class AvailabilityController {
         if let duration {
             let deadline = (timedFrom ?? since).addingTimeInterval(duration)
             record = AvailabilityRecord(sessionID: sessionID ?? UUID(), generation: generation, mode: .timed,
-                                        since: since, deadline: deadline, bootSessionID: bootSessionID())
+                                        since: since, deadline: deadline, bootSessionID: bootSessionID(),
+                                        condition: condition, trigger: trigger)
             state = .timed(since: since, deadline: deadline)
             arm(deadline: deadline)
         } else {
             record = AvailabilityRecord(sessionID: sessionID ?? UUID(), generation: generation, mode: .untilStopped,
-                                        since: since, deadline: nil, bootSessionID: bootSessionID())
+                                        since: since, deadline: nil, bootSessionID: bootSessionID(),
+                                        condition: condition, trigger: trigger)
             state = .untilStopped(since: since)
         }
         do {
@@ -166,13 +223,17 @@ public final class AvailabilityController {
         timer?.cancel()
         timer = nil
         hold.release()
+        displayHold?.release()
+        displayHoldRefused = false
         lastEnd = reason
         sessionID = nil
         resumedAfterRestart = false
+        condition = nil
+        trigger = nil
         try? store.save(nil)
 
         var pending = outstandingRestorations()
-        if hold.isHeld { pending.insert(.holdNotReleased, at: 0) }
+        if hold.isHeld || displayHeldAwake { pending.insert(.holdNotReleased, at: 0) }
         state = pending.isEmpty ? .off : .restorationPending(pending)
         return state
     }
@@ -196,7 +257,7 @@ public final class AvailabilityController {
     public func refreshRestorations() {
         guard !state.isActive else { return }
         var pending = outstandingRestorations()
-        if hold.isHeld { pending.insert(.holdNotReleased, at: 0) }
+        if hold.isHeld || displayHeldAwake { pending.insert(.holdNotReleased, at: 0) }
         if case .restorationPending(let previous) = state {
             // Recovery errors stay until the owner dismisses them.
             for item in previous where Self.isRecoveryError(item) && !pending.contains(item) { pending.append(item) }
@@ -258,6 +319,11 @@ public final class AvailabilityController {
             sessionID = record.sessionID
             generation = max(generation, record.generation)
             resumedAfterRestart = true
+            // The owner revalidates the condition (`condition`) right after: the app may have
+            // quit or the download ended while this app wasn't running.
+            condition = record.condition
+            trigger = record.trigger
+            defer { reconcileDisplayHold() }
             let remaining = record.deadline.map { $0.timeIntervalSince(now()) }
             do {
                 // Keep the original start and deadline.

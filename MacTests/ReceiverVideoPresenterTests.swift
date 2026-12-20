@@ -28,6 +28,10 @@ final class ReceiverVideoPresenterTests: XCTestCase {
         private var _flushesIncurred = 0
         private var _framesPresented = 0
         private var _keyframeRequests = 0
+        private var _recoveryFrames = 0
+
+        func recordRecoveryFrame() { lock.lock(); _recoveryFrames += 1; lock.unlock() }
+        var recoveryFrames: Int { lock.lock(); defer { lock.unlock() }; return _recoveryFrames }
 
         func recordKeyframeRequest() { lock.lock(); _keyframeRequests += 1; lock.unlock() }
         var keyframeRequests: Int { lock.lock(); defer { lock.unlock() }; return _keyframeRequests }
@@ -62,7 +66,8 @@ final class ReceiverVideoPresenterTests: XCTestCase {
             decodedFrameReady: { _, _, _ in recorder.recordDecodedFrameReady() },
             decodeFlushIncurred: { recorder.recordFlushIncurred() },
             debugFramePresented: { recorder.recordFramePresented() },
-            compressedFrameDiscardedBeforeDecode: { recorder.recordKeyframeRequest() })
+            compressedFrameDiscardedBeforeDecode: { recorder.recordKeyframeRequest() },
+            framePresented: { recorder.recordRecoveryFrame() })
         return (ReceiverVideoPresenter(displayLayer: AVSampleBufferDisplayLayer(), outputEffects: effects), recorder)
     }
 
@@ -342,6 +347,33 @@ final class ReceiverVideoPresenterTests: XCTestCase {
         XCTAssertEqual(recorder.decodedFramesReady, 1,
             "a decoded pixel buffer whose generation a resync already superseded — the closed "
             + "stale-VT-callback gap — must never reach onDecodedFrame")
+    }
+
+    // MARK: - 8. The direct path tells the recovery timing the picture is back
+
+    /// The phone renders through the display layer unless the Metal renderer
+    /// is turned on, and Picture in Picture always does: without this signal
+    /// a recovery on a real device never logged "picture back".
+    @MainActor
+    func testDirectPathReportsEachPresentedFrameForTheRecoveryTiming() async {
+        let (presenter, recorder) = makePresenter()
+        let formatDesc = makeFormatDescription()
+
+        presenter.enqueueAdvanceGeneration()   // videoGeneration -> 1
+        presenter.enqueuePresentSample(FrameMediaBox(makeSampleBuffer(formatDescription: formatDesc)),
+                                       generation: 0, viaMetalPath: false, captureMs: 1)
+        presenter.enqueuePresentSample(FrameMediaBox(makeSampleBuffer(formatDescription: formatDesc)),
+                                       generation: 1, viaMetalPath: true, captureMs: 2)
+        presenter.enqueuePresentSample(FrameMediaBox(makeSampleBuffer(formatDescription: formatDesc)),
+                                       generation: 1, viaMetalPath: false, captureMs: 3)
+        presenter.enqueuePresentSample(FrameMediaBox(makeSampleBuffer(formatDescription: formatDesc)),
+                                       generation: 1, viaMetalPath: false, captureMs: 4)
+
+        await waitFor { recorder.recoveryFrames >= 2 && recorder.decodeRouted >= 1 }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(recorder.recoveryFrames, 2,
+            "each current-generation frame on the direct path counts; a stale one and a Metal-routed one do not")
+        XCTAssertEqual(recorder.decodeRouted, 1)
     }
 
     private func makePixelBuffer() -> CVPixelBuffer {

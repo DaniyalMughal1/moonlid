@@ -31,6 +31,9 @@ struct RemoteKeyboardInputView: UIViewRepresentable {
     /// The Mac's name for the strip's placeholder ("Typing to <name>").
     /// `nil` reads "your Mac".
     var typingTarget: String?
+    /// Paste to Mac: a paste the person started, for review (`PasteToMacSheet`).
+    /// Without it, Paste does nothing here (never the text view's own paste).
+    var onPasteText: ((String) -> Void)?
 
     func makeUIView(context: Context) -> RemoteKeyboardResponderView {
         let view = RemoteKeyboardResponderView()
@@ -39,6 +42,7 @@ struct RemoteKeyboardInputView: UIViewRepresentable {
         view.onHardwareKeyDown = onHardwareKeyDown
         view.onHardwareKeyUp = onHardwareKeyUp
         view.onRequestDismiss = onRequestDismiss
+        view.onPasteText = onPasteText
         view.setTypingTarget(typingTarget)
         return view
     }
@@ -51,6 +55,7 @@ struct RemoteKeyboardInputView: UIViewRepresentable {
         uiView.onHardwareKeyDown = onHardwareKeyDown
         uiView.onHardwareKeyUp = onHardwareKeyUp
         uiView.onRequestDismiss = onRequestDismiss
+        uiView.onPasteText = onPasteText
         uiView.setTypingTarget(typingTarget)
         if isActive, !uiView.isFirstResponder {
             // Diagnostic breadcrumb for a real-device-only first-activation
@@ -81,6 +86,8 @@ final class RemoteKeyboardResponderView: UITextView, UITextViewDelegate {
     var onHardwareKeyDown: ((Int, [String]) -> Void)?
     var onHardwareKeyUp: ((Int, [String]) -> Void)?
     var onRequestDismiss: (() -> Void)?
+    /// Paste to Mac (see `RemoteKeyboardInputView.onPasteText`).
+    var onPasteText: ((String) -> Void)?
 
     /// Bounds how large the underlying (never user-visible) text is allowed
     /// to grow, and how much of it survives a trim. A real, non-empty
@@ -125,7 +132,33 @@ final class RemoteKeyboardResponderView: UITextView, UITextViewDelegate {
         backgroundColor = .clear
         autocapitalizationType = .sentences
         strip.onDone = { [weak self] in self?.dismissTapped() }
+        // Paste to Mac: the strip's system Paste control reads the clipboard only when tapped.
+        pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        strip.setPasteTarget(self)
         inputAccessoryView = strip
+    }
+
+    // MARK: - Paste to Mac (user-initiated only; reviewed on the phone, never typed straight away)
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) { return onPasteText != nil && UIPasteboard.general.hasStrings }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    /// The system Paste command or ⌘V. Never the text view's own paste, which would send
+    /// the clipboard as typed text, line breaks and all.
+    override func paste(_ sender: Any?) {
+        guard let onPasteText, let text = UIPasteboard.general.string else { return }
+        onPasteText(text)
+    }
+
+    /// The strip's Paste control.
+    override func paste(itemProviders: [NSItemProvider]) {
+        guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return }
+        _ = provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
+            guard let text = object as? String else { return }
+            DispatchQueue.main.async { self?.onPasteText?(text) }
+        }
     }
 
     func setTypingTarget(_ name: String?) {
@@ -339,6 +372,13 @@ final class TypingStripView: UIInputView {
     private let pill = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
     private let echoLabel = UILabel()
     private let doneButton = UIButton(type: .system)
+    /// Paste to Mac: the system's secure Paste control (no clipboard read until it's tapped).
+    private let pasteControl: UIPasteControl = {
+        let configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .iconOnly
+        configuration.cornerStyle = .capsule
+        return UIPasteControl(configuration: configuration)
+    }()
     private var typingTarget: String?
     private var echo = TypedTextEcho()
 
@@ -350,6 +390,10 @@ final class TypingStripView: UIInputView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("unsupported") }
+
+    func setPasteTarget(_ target: UIPasteConfigurationSupporting) {
+        pasteControl.target = target
+    }
 
     func setTypingTarget(_ name: String?) {
         let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -410,6 +454,9 @@ final class TypingStripView: UIInputView {
         doneButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         doneButton.addAction(UIAction { [weak self] _ in self?.onDone?() }, for: .primaryActionTriggered)
         pill.contentView.addSubview(doneButton)
+        pasteControl.translatesAutoresizingMaskIntoConstraints = false
+        pasteControl.accessibilityIdentifier = "keyboardPasteToMac"
+        pill.contentView.addSubview(pasteControl)
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(contentSizeCategoryChanged),
@@ -426,7 +473,11 @@ final class TypingStripView: UIInputView {
             doneButton.centerYAnchor.constraint(equalTo: pill.contentView.centerYAnchor),
             doneButton.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumHeight),
             echoLabel.leadingAnchor.constraint(equalTo: pill.contentView.leadingAnchor, constant: 14),
-            echoLabel.trailingAnchor.constraint(equalTo: doneButton.leadingAnchor, constant: -6),
+            echoLabel.trailingAnchor.constraint(equalTo: pasteControl.leadingAnchor, constant: -6),
+            pasteControl.trailingAnchor.constraint(equalTo: doneButton.leadingAnchor, constant: -2),
+            pasteControl.centerYAnchor.constraint(equalTo: pill.contentView.centerYAnchor),
+            pasteControl.widthAnchor.constraint(equalToConstant: 40),
+            pasteControl.heightAnchor.constraint(equalToConstant: 36),
             echoLabel.centerYAnchor.constraint(equalTo: pill.contentView.centerYAnchor),
         ])
         render()

@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 import Combine
-import Sparkle
 
 /// Native AppKit split view controller managing the System Settings-style
 /// window layout: sidebar on the left, detail on the right, with an
@@ -10,7 +9,6 @@ import Sparkle
 @MainActor
 final class MacSettingsSplitViewController: NSSplitViewController, NSToolbarDelegate {
     let controller: SenderController
-    let updater: SPUStandardUpdaterController?
     let navigationModel: SettingsNavigationModel
     let permissions = PermissionMonitor()
 
@@ -20,9 +18,8 @@ final class MacSettingsSplitViewController: NSSplitViewController, NSToolbarDele
     private weak var toolbar: NSToolbar?
     private var cancellables = Set<AnyCancellable>()
 
-    init(controller: SenderController, updater: SPUStandardUpdaterController?) {
+    init(controller: SenderController) {
         self.controller = controller
-        self.updater = updater
         self.navigationModel = SettingsNavigationModel(initialCategory: .overview)
         super.init(nibName: nil, bundle: nil)
     }
@@ -49,7 +46,6 @@ final class MacSettingsSplitViewController: NSSplitViewController, NSToolbarDele
         let detailView = MacSettingsDetailView(
             controller: controller,
             permissions: permissions,
-            updater: updater,
             navigationModel: navigationModel
         )
         let detailHosting = NSHostingController(rootView: detailView)
@@ -95,6 +91,16 @@ final class MacSettingsSplitViewController: NSSplitViewController, NSToolbarDele
         case 1: navigationModel.goForward()
         default: break
         }
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        permissions.startWatching()
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        permissions.stopWatching()
     }
 
     func configureWindowAndToolbar(for window: NSWindow) {
@@ -424,7 +430,6 @@ struct MacSettingsSidebarView: View {
 struct MacSettingsDetailView: View {
     @ObservedObject var controller: SenderController
     @ObservedObject var permissions: PermissionMonitor
-    let updater: SPUStandardUpdaterController?
     @ObservedObject var navigationModel: SettingsNavigationModel
 
     var body: some View {
@@ -455,7 +460,7 @@ struct MacSettingsDetailView: View {
                 case .displayRole:
                     DisplayRoleSettingsView(controller: controller)
                 case .system:
-                    SystemSettingsView(controller: controller, permissions: permissions, updater: updater)
+                    SystemSettingsView(controller: controller, permissions: permissions)
                 #if DEBUG
                 case .developer:
                     DeveloperSettingsView(controller: controller)
@@ -474,32 +479,6 @@ struct MacSettingsDetailView: View {
         // was asked for. Shown on whichever page is open (onNeedsAttention
         // brings this window up), as the standalone receiver does.
         .modifier(MirrorUnavailableOfferAlert(controller: ReceiverController.shared))
-    }
-}
-
-/// SwiftUI wrapper for `MacSettingsSplitViewController`.
-struct MacSettingsView: View {
-    @ObservedObject var controller: SenderController
-    let updater: SPUStandardUpdaterController?
-
-    var body: some View {
-        MacSettingsSplitViewRepresentable(controller: controller, updater: updater)
-    }
-}
-
-struct MacSettingsSplitViewRepresentable: NSViewControllerRepresentable {
-    @ObservedObject var controller: SenderController
-    let updater: SPUStandardUpdaterController?
-
-    func makeNSViewController(context: Context) -> MacSettingsSplitViewController {
-        let vc = MacSettingsSplitViewController(controller: controller, updater: updater)
-        return vc
-    }
-
-    func updateNSViewController(_ nsViewController: MacSettingsSplitViewController, context: Context) {
-        if let window = nsViewController.view.window {
-            nsViewController.configureWindowAndToolbar(for: window)
-        }
     }
 }
 

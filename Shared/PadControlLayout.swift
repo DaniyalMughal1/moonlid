@@ -137,14 +137,6 @@ struct PadControlMetrics: Equatable {
         return CGFloat(count) * along + CGFloat(count - 1) * gap
     }
 
-    func clusterSize(count: Int, on edge: ControlEdge) -> CGSize {
-        let along = clusterLength(count: count, on: edge)
-        let thickness = clusterThickness(on: edge)
-        return edge.stacksVertically
-            ? CGSize(width: thickness, height: along)
-            : CGSize(width: along, height: thickness)
-    }
-
     /// The Strip rail's thickness before any safe-area inset on its edge.
     func stripThickness(on edge: ControlEdge) -> CGFloat {
         clusterThickness(on: edge) + Self.stripPadding * 2
@@ -721,21 +713,6 @@ enum PadEdgeGeometry {
         let size = CGSize(width: CGFloat(columns) * key.width + CGFloat(columns - 1) * gap,
                           height: CGFloat(rows) * key.height + CGFloat(rows - 1) * gap)
         return (rows, columns, size)
-    }
-
-    /// Each control's cell inside a cluster frame, in order along `edge`.
-    static func cellFrames(in cluster: CGRect, count: Int, edge: ControlEdge,
-                           metrics: PadControlMetrics) -> [CGRect] {
-        guard count > 0 else { return [] }
-        let cell = metrics.cell
-        return (0..<count).map { index in
-            let offset = CGFloat(index) * ((edge.stacksVertically ? cell.height : cell.width) + metrics.gap)
-            return edge.stacksVertically
-                ? CGRect(x: cluster.midX - cell.width / 2, y: cluster.minY + offset,
-                         width: cell.width, height: cell.height)
-                : CGRect(x: cluster.minX + offset, y: cluster.midY - cell.height / 2,
-                         width: cell.width, height: cell.height)
-        }
     }
 
     /// The span of a segment's control circles (captions excluded).

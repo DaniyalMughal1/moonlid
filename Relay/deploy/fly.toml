@@ -1,0 +1,30 @@
+# moonlid-relay as a private staging relay on Fly.io. Use fly-staging.sh,
+# which names the app and passes the Dockerfile; `app` is set by --app.
+#
+# Fly's edge terminates the outer TLS (wss:// on 443) and forwards plain
+# WebSockets to the relay on 8787. Moonlid's own pinned TLS stays inside, so
+# Fly, like the relay, sees only opaque bytes. No volume: revocations live in
+# the machine and are lost on redeploy, which is fine for staging (turning
+# Connect from Anywhere off also deletes the keys on both devices).
+[http_service]
+  internal_port = 8787
+  force_https = true
+  # The Mac's presence connection must stay up: never stop the machine.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 800
+    hard_limit = 1000
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

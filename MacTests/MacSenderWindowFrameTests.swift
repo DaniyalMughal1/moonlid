@@ -16,7 +16,6 @@ final class MacSenderWindowFrameTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: InputPolicy.defaultsKey)   // master on (the default)
         UserDefaults.standard.removeObject(forKey: WindowStreamingPolicy.defaultsKey)
         LoginSessionConsole.shared.set(onConsole: true)
-        PrivacyShieldWindows.isUnlocking = false
         let keychain = try TemporaryTestKeychain(prefix: "meowdisplay-window-frame-tests")
         self.keychain = keychain
         let identity = try keychain.makeIdentity()
@@ -30,7 +29,6 @@ final class MacSenderWindowFrameTests: XCTestCase {
 
     override func tearDown() {
         sender = nil
-        PrivacyShieldWindows.isUnlocking = false
         UserDefaults.standard.removeObject(forKey: InputPolicy.defaultsKey)
         keychain?.delete()
         keychain = nil
@@ -60,19 +58,6 @@ final class MacSenderWindowFrameTests: XCTestCase {
         XCTAssertEqual(sent.last(WindowFrameWire.result)?["result"] as? String, WindowFrameResult.stale.rawValue,
                        "no pane shows a window outside Window mode")
         XCTAssertEqual(events.take(), [])
-    }
-
-    func testWhileThePrivacyShieldAsksForThePasswordItIsAnsweredNotActedOn() async throws {
-        let sender = try XCTUnwrap(sender)
-        let generation = try await admit(sender)
-        sender.grantSessionInput(generation: generation)
-        try await sender.settleForTesting()
-        PrivacyShieldWindows.isUnlocking = true
-        defer { PrivacyShieldWindows.isUnlocking = false }
-        try await receive(sender, WindowFrameWire.requestMessage(.fill, window: 9, generation: 1, req: 6))
-        try await sender.settleForTesting()
-        XCTAssertEqual(sent.last(WindowFrameWire.result)?["result"] as? String, WindowFrameResult.privacyShield.rawValue)
-        XCTAssertFalse(sender.controlStillAllowed(generation: generation), "the re-check refuses meanwhile")
     }
 
     func testAMalformedRequestAndAReceiverWithoutWindowModeGetNoAnswer() async throws {

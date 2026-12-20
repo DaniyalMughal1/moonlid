@@ -76,8 +76,9 @@ struct ReceiverLocalMediaPolicy: Equatable, Sendable {
                         presentation: ReceiverSessionPresentation,
                         pictureInPictureEngaged: Bool) -> ReceiverLocalMediaPolicy {
         switch presence {
-        case .asleep, .lingering:
-            // Off screen with nothing showing the picture (the existing linger).
+        case .asleep, .lingering, .lockedInPictureInPicture:
+            // Off screen with nothing showing the picture (the existing linger),
+            // or locked: nothing of the Mac shows or plays on a locked phone.
             return ReceiverLocalMediaPolicy(renderingPaused: true, audioSuspended: true, recoveryParked: true)
         case .live:
             return .live
@@ -102,6 +103,9 @@ enum HomeMacSessionRole: Equatable, Sendable {
     /// Another Mac's session holds this device.
     case otherMacInSession
 
+    /// `sessionMacPeerID` is the session's Mac even while its connection is
+    /// lost (`StreamReceiver.sessionMacPeerID`), so a kept session that lost
+    /// its Mac still shows that Mac as its own, never as "another Mac".
     static func resolve(rowPeerID: String?, sessionMacPeerID: String?, sessionActive: Bool) -> HomeMacSessionRole {
         guard sessionActive else { return .available }
         if let rowPeerID, rowPeerID == sessionMacPeerID { return .current }

@@ -276,4 +276,64 @@ final class AutoConnectPolicyTests: XCTestCase {
         policy.allowExplicitConnection([receiver])
         XCTAssertNotNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver], hasSessionOwner: false))
     }
+
+    // MARK: Losing the phone after Wi-Fi range (v0.3)
+
+    /// A session that failed (trust failure, start-up failure, refusal or a
+    /// timed-out first connect) stays listed for its row, but its slot must
+    /// come back: otherwise the Mac never auto-dials that phone again.
+    func testFailedAttemptGivesBackItsSlot() {
+        var policy = AutoConnectPolicy(knownIdentifiers: [receiver])
+        let first = policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver, wifi], hasSessionOwner: false)!
+        XCTAssertNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver, wifi], hasSessionOwner: false))
+        policy.attemptFailed(first)
+        XCTAssertNotNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver, wifi], hasSessionOwner: false))
+    }
+
+    /// Today's behavior before the fix, kept as the regression's shape: a
+    /// slot never finished blocks every automatic attempt.
+    func testUnfinishedSlotBlocksAutomaticAttempts() {
+        var policy = AutoConnectPolicy(knownIdentifiers: [receiver])
+        _ = policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver], hasSessionOwner: false)
+        XCTAssertNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver], hasSessionOwner: false))
+    }
+
+    /// An explicit Connect that timed out while the phone was out of range
+    /// holds off automatic redials, but only until the phone is freshly seen
+    /// on the local network again, even while a Remote candidate keeps it listed.
+    func testUnreachableHoldLiftsOnFreshAppearance() {
+        let remote = "remote:receiver-a"
+        var policy = AutoConnectPolicy(knownIdentifiers: [receiver])
+        let attempt = policy.beginExplicitAttempt(logicalID: receiver, identifiers: [receiver, wifi])
+        policy.noteUnreachable([receiver, wifi])
+        policy.attemptFailed(attempt)
+        policy.updateAvailableIdentifiers([receiver, remote]) // Remote keeps install:<peer> listed
+        XCTAssertNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver, remote], hasSessionOwner: false))
+        policy.noteFreshAppearance([receiver, wifi])
+        XCTAssertNotNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver, wifi], hasSessionOwner: false))
+    }
+
+    /// A deliberate decline or disconnect is not lifted by the device reappearing.
+    func testDeliberateSuppressionSurvivesFreshAppearance() {
+        var policy = AutoConnectPolicy(knownIdentifiers: [receiver])
+        policy.suppress([receiver, wifi])
+        policy.noteFreshAppearance([receiver, wifi])
+        policy.updateAvailableIdentifiers([receiver, wifi])
+        XCTAssertNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver, wifi], hasSessionOwner: false))
+    }
+
+    func testExplicitConnectClearsUnreachableHold() {
+        var policy = AutoConnectPolicy(knownIdentifiers: [receiver])
+        policy.noteUnreachable([receiver])
+        _ = policy.beginExplicitAttempt(logicalID: receiver, identifiers: [receiver])
+        XCTAssertTrue(policy.unreachableIdentifiers.isEmpty)
+    }
+
+    func testAutoReconnectOffStillBlocksAfterAFailure() {
+        var policy = AutoConnectPolicy(knownIdentifiers: [receiver])
+        let attempt = policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver], hasSessionOwner: false)!
+        policy.attemptFailed(attempt)
+        policy.setAutoReconnectEnabled(false)
+        XCTAssertNil(policy.beginAutomaticAttempt(logicalID: receiver, identifiers: [receiver], hasSessionOwner: false))
+    }
 }

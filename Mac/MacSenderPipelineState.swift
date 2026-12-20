@@ -189,25 +189,12 @@ final class MacSenderPipelineState: @unchecked Sendable {
         return pendingSends
     }
 
-    func setPendingSends(_ value: Int) {
-        lock.lock(); pendingSends = value; lock.unlock()
-    }
-
     /// Increments and returns the new value, so debug callers can peak-track
     /// it without a second locked read.
     @discardableResult
     func incrementPendingSends() -> Int {
         lock.lock(); defer { lock.unlock() }
         pendingSends += 1
-        return pendingSends
-    }
-
-    /// Applies `TransportSafety.decrementedPendingCount` and returns the new
-    /// value, matching the previous inline send-completion bookkeeping.
-    @discardableResult
-    func decrementPendingSends() -> Int {
-        lock.lock(); defer { lock.unlock() }
-        pendingSends = TransportSafety.decrementedPendingCount(pendingSends)
         return pendingSends
     }
 

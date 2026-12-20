@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import XCTest
 
@@ -150,13 +151,14 @@ final class ReceiverSessionHomeTests: XCTestCase {
     // MARK: Input
 
     func testNothingReachesTheMacFromTheSurfaceUnderHome() {
-        let pv = WireProtocol.allowInputWireVersion
+        let pv = WireProtocol.version
         XCTAssertTrue(BlockedInputAttemptPolicy.inputReachesMac(sessionLive: true, localAllow: true, macPV: pv, macState: .allowed,
                                                                 surfaceInteractive: true))
         XCTAssertFalse(BlockedInputAttemptPolicy.inputReachesMac(sessionLive: true, localAllow: true, macPV: pv, macState: .allowed,
                                                                  surfaceInteractive: false))
-        XCTAssertFalse(BlockedInputAttemptPolicy.inputReachesMac(sessionLive: true, localAllow: true, macPV: pv - 1, macState: .off,
-                                                                 surfaceInteractive: false), "an older Mac too")
+        XCTAssertFalse(BlockedInputAttemptPolicy.inputReachesMac(sessionLive: true, localAllow: true,
+                                                                 macPV: WireProtocol.assumedWhenAbsent, macState: .off,
+                                                                 surfaceInteractive: false), "before the Mac's welcome too")
     }
 
     // MARK: Home rows
@@ -170,6 +172,25 @@ final class ReceiverSessionHomeTests: XCTestCase {
                        "recovering: the Mac isn't known, so nothing offers Connect")
         XCTAssertEqual(HomeMacSessionRole.resolve(rowPeerID: mac, sessionMacPeerID: nil, sessionActive: false), .available)
         XCTAssertEqual(HomeMacSessionRole.resolve(rowPeerID: nil, sessionMacPeerID: nil, sessionActive: false), .available)
+    }
+
+    /// After a drop the kept session's Mac is still known, so its row offers
+    /// Connect (the same fresh connect as Retry now) instead of every row
+    /// reading as "another Mac's session".
+    @MainActor
+    func testTheSessionsMacIsRememberedAcrossADrop() {
+        let receiver = StreamReceiver(displayLayer: AVSampleBufferDisplayLayer(),
+                                      deviceKind: "Test", fallbackServiceName: "Test",
+                                      isPeerPinned: { _ in true })
+        receiver.applyAuthenticatedPeerIDUpdate(mac)
+        receiver.applyConnectedUIMirrorFields(true)
+        receiver.applyConnectedUIMirrorFields(false)
+        XCTAssertNil(receiver.authenticatedPeerID)
+        XCTAssertEqual(receiver.sessionMacPeerID, mac)
+        XCTAssertEqual(HomeMacSessionRole.resolve(rowPeerID: mac, sessionMacPeerID: receiver.sessionMacPeerID,
+                                                  sessionActive: true), .current)
+        receiver.applyLastForgottenPeerIDUpdate(mac)
+        XCTAssertNil(receiver.sessionMacPeerID, "a forgotten Mac is no longer the session's")
     }
 }
 

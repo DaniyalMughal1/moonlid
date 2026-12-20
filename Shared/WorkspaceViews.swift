@@ -672,16 +672,6 @@ struct WorkspaceChromeView: View {
                     }
                     if model.tileState(id)?.status == .paused, model.tileState(id)?.inStageStrip == true, inputAllowed, !model.missionControlOpen {
                         HStack(spacing: 8) {
-                            if model.remote?.stageAddAvailable == true {
-                                // Explicit only: Stage Manager's own Add to Stage on this exact window's strip item.
-                                Button { model.addToStage(id) } label: {
-                                    Label("Add to Current Stage", systemImage: "rectangle.stack.badge.plus").font(.callout.weight(.semibold))
-                                        .foregroundStyle(.black).padding(.horizontal, 12).padding(.vertical, 8)
-                                        .background(.white, in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("addToCurrentStage")
-                            }
                             // Explicit only: switches the Mac to that window's stage (brings its app forward).
                             Button { model.showOnMac(id) } label: {
                                 Label("Show on Mac", systemImage: "macwindow").font(.callout.weight(.semibold))
@@ -711,9 +701,6 @@ struct WorkspaceChromeView: View {
                         if model.remote?.stageManagerControl == "setup" {
                             Label("Turn Off Stage Manager: Setup Required", systemImage: "gearshape").font(.caption.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.85))
-                        }
-                        if let problem = model.stageAddProblem(id) {
-                            Text(problem).font(.caption).foregroundStyle(.white.opacity(0.85)).multilineTextAlignment(.center)
                         }
                         if model.remote?.stageManagerControl == "failed" {
                             Text("macOS didn't turn Stage Manager off. Try again, or turn it off on the Mac.")

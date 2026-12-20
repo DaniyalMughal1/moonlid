@@ -10,14 +10,6 @@ import XCTest
 /// contract both sides actually share.
 final class MirrorDisplayWireTests: XCTestCase {
 
-    func testMirrorDisplayWireVersionIsFixedAt13() {
-        // Mirror display selection bumped the wire to 13 at its own
-        // milestone — superseded as "the current version" by
-        // `extendShapeWireVersion` (14) at a later one; see
-        // ExtendDisplayShapeTests/ProtocolVersionTests for that canary now.
-        XCTAssertEqual(WireProtocol.mirrorDisplayWireVersion, 13)
-    }
-
     // MARK: - Auto / Manual serialization
 
     func testAutoSerializesWithoutASelectedUUID() {

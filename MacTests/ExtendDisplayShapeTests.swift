@@ -2,14 +2,6 @@ import XCTest
 
 final class ExtendDisplayShapeTests: XCTestCase {
 
-    func testExtendShapeWireVersionIsFixedAtItsOwnMilestone() {
-        // Extend shape bumped the wire at ITS milestone — see
-        // MirrorDisplayWireTests/AudioMediaFrameTests for the same canary at
-        // their own, now-superseded milestones, and ReceiverMaxFPSTests for
-        // the CURRENT one.
-        XCTAssertEqual(WireProtocol.extendShapeWireVersion, 14)
-    }
-
     // MARK: - Automatic resolution
 
     func testAutomaticFullDisplayOnUsesReceiverAspect() {

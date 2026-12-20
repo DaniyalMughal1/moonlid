@@ -269,6 +269,45 @@ final class StreamReceiverSessionAuthorityTests: XCTestCase {
         _ = await waitForProbe(receiver) { $0.phase == .disconnected }
     }
 
+    // MARK: - Retry now after losing Wi-Fi (v0.3)
+
+    /// Retry from a lost connection asks the intended Mac to dial back, as
+    /// Home's Connect does: a fresh `cr` token and a request naming that Mac,
+    /// even with nothing listening and no recovery run going. It used to
+    /// re-arm only a missing listener, so on a Wi-Fi-only pair it sent the
+    /// Mac nothing.
+    func testRetryAsksTheIntendedMacToDialBack() async throws {
+        let peer = makePinnedPeer()
+        let receiver = makeReceiver()
+        // The last authenticated Mac (as after a session that dropped).
+        receiver.receiveControlMessageForTesting(try invite("earlier", .sender, .automatic), authenticatedPeerID: peer)
+        var state = await probe(receiver)
+        XCTAssertEqual(state.phase, .disconnected)
+        XCTAssertNil(state.connectRequestToken)
+
+        receiver.reconnectNow()
+        state = await waitForProbe(receiver) { $0.connectRequestToken != nil && $0.phase == .reconnecting }
+        XCTAssertNotNil(state.connectRequestToken, "Retry must publish a fresh connect request")
+        XCTAssertEqual(state.manualConnectPeerID, peer, "Retry must name the Mac it means to reach")
+        XCTAssertEqual(state.manualConnectRequest?.peerID, peer)
+        XCTAssertEqual(state.phase, .reconnecting)
+
+        receiver.cancelConnectRequest(peerID: peer)
+        _ = await waitForProbe(receiver) { $0.phase == .disconnected }
+    }
+
+    /// Cold launch: no Mac known yet. Retry still publishes a connect request
+    /// any paired Mac may answer, never a request naming a Mac it can't know.
+    func testRetryOnColdLaunchStillPublishesARequest() async throws {
+        let receiver = makeReceiver()
+        receiver.reconnectNow()
+        let state = await waitForProbe(receiver) { $0.connectRequestToken != nil }
+        XCTAssertNotNil(state.connectRequestToken)
+        XCTAssertNil(state.manualConnectPeerID)
+        receiver.disconnect()
+        _ = await waitForProbe(receiver) { $0.phase == .disconnected }
+    }
+
     // MARK: - Helpers
 
     private func makePinnedPeer() -> String {

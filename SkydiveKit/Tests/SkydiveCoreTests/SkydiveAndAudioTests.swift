@@ -171,6 +171,32 @@ struct JitterBufferTests {
         MicPacket(endOfStream: eos, generation: gen, sequence: seq, timestamp: UInt64(seq) * 960, payload: Data([UInt8(seq & 0xFF)]))
     }
 
+    /// One-hold Talk's pre-roll arrives all at once: without an allowance the
+    /// oldest frames (the first words) would be trimmed as stale.
+    @Test func preRollPlaysInFullWithItsAllowance() {
+        var plain = JitterBuffer()
+        for seq in 0..<25 { plain.insert(packet(UInt32(seq))) }
+        #expect(plain.stats.trimmed > 0)
+
+        var jb = JitterBuffer()
+        jb.allowBacklog(0.5, forGeneration: 1)
+        for seq in 0..<25 { jb.insert(packet(UInt32(seq))) }
+        #expect(jb.stats.trimmed == 0)
+        var first: MicPacket?
+        for _ in 0..<5 { if case .frame(let f) = jb.pull() { first = first ?? f } }
+        #expect(first?.sequence == 0, "the first word plays first")
+    }
+
+    @Test func preRollAllowanceIsBoundedAndPerPress() {
+        var jb = JitterBuffer()
+        jb.allowBacklog(60, forGeneration: 1)   // asks for a minute
+        for seq in 0..<200 { jb.insert(packet(UInt32(seq))) }
+        #expect(jb.bufferedFrames <= Int(((0.2 + JitterBuffer.maximumBacklog) / 0.02).rounded()))
+        // The next press gets the normal limit.
+        for seq in 0..<25 { jb.insert(packet(UInt32(seq), gen: 2)) }
+        #expect(jb.bufferedFrames <= 10)
+    }
+
     @Test func prebuffersThenPlaysInOrder() {
         var jb = JitterBuffer()
         jb.insert(packet(1))

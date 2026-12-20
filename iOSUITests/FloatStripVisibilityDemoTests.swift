@@ -187,6 +187,10 @@ final class FloatStripVisibilityDemoTests: XCTestCase {
         // Portrait: the screenshots are read the way the window's points are laid out.
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
+        // Simple Controls off: an iPhone's Simple Controls tray sits in the middle of the bottom
+        // edge, where a strip thrown to the bottom slides aside and shows only the part of the
+        // window that fits beside it (by design). The full tray leaves that edge's run free.
+        app.launchEnvironment["MEOW_UITEST_ADVANCED_CONTROLS"] = "1"
         app.launch()
         if app.buttons["Close"].waitForExistence(timeout: 3) { app.buttons["Close"].tap() }
         let explore = app.buttons["exploreDemo"]

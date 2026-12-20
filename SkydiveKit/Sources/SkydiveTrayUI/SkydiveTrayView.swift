@@ -8,7 +8,14 @@ public struct SkydiveTrayView: View {
     @State private var confirmEnd = false
     @State private var confirmEscape = false
     @State private var showSettings = false
-    @State private var holding = false
+    /// Resets on lift and on a cancelled touch alike (a call, a system gesture), so every touch-down ends.
+    @GestureState private var holding = false
+    @State private var confirmHandsFree = false
+    @State private var confirmMacMicRestore = false
+
+    /// Hands-free is a deliberate choice: shown each time it's turned on.
+    static let restoreMacMicWarning = "Skydive on the Mac may still be listening. With the Mac's own microphone back, it could hear the room and keep using your ChatGPT allowance until it's muted. Your iPhone stays muted either way."
+    static let handsFreeWarning = "Hands-free sends your voice until you tap Mute. Moonlid doesn't press any shortcut for it, so if Skydive or another app is listening on the Mac, it keeps listening and may keep using your ChatGPT allowance the whole time. Hold to Talk listens only while you hold."
 
     public init(model: SkydiveTrayModel) {
         self.model = model
@@ -180,10 +187,6 @@ public struct SkydiveTrayView: View {
                         // The selected agent can be chosen again only to restart it.
                         .disabled(choice.descriptor.id == state.selected && choice.readiness.isReady)
                     }
-                    Divider()
-                    Button("Add another agent (on the Mac)") {
-                        model.agentNote = "Add agents in the Mac's Settings ▸ Other Agents. They appear here without updating this app."
-                    }
                 } label: {
                     Label(agentLabel, systemImage: "person.crop.circle.badge.checkmark")
                         .font(.subheadline.weight(.semibold))
@@ -292,25 +295,76 @@ public struct SkydiveTrayView: View {
                     .padding(.horizontal, 14).padding(.vertical, 8)
                     .background(holding ? Color.red.opacity(0.85) : Color.accentColor.opacity(0.15), in: Capsule())
                     .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { _ in
-                            guard !holding else { return }
-                            holding = true
-                            model.micStart(.holdToTalk)
-                        }
-                        .onEnded { _ in
-                            holding = false
-                            model.micRelease()
-                        })
+                        .updating($holding) { _, state, _ in state = true })
+                    .onChange(of: holding) { down in down ? model.micStart(.holdToTalk) : model.micRelease() }
+                    .onDisappear { model.micRelease() }
                     .accessibilityAddTraits(.isButton)
                 if !model.agents.talksAsText {
                     Toggle("Hands-free", isOn: Binding(
                         get: { if case .live(.handsFree, _) = model.mic.state { true } else { false } },
-                        set: { $0 ? model.micStart(.handsFree) : model.micStop() }))
+                        set: { on in
+                            if on { confirmHandsFree = true } else { model.micStop() }
+                        }))
                         .fixedSize()
+                        .accessibilityIdentifier("skydive.handsFree")
+                        .confirmationDialog("Start hands-free?", isPresented: $confirmHandsFree, titleVisibility: .visible) {
+                            Button("Start Hands-free") { model.micStart(.handsFree) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text(Self.handsFreeWarning)
+                        }
                 }
                 if model.mic.state.isLive {
                     Button("Mute") { model.micStop() }.buttonStyle(.bordered)
                 }
+            }
+            if let line = model.talkLine {
+                Text(line).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("skydive.talkLine")
+            }
+            if let path = model.pathLine {
+                Text(path).font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("skydive.pathLine")
+            }
+            if model.offersListenerRecovery {
+                HStack {
+                    Button("Retry Mute") { model.retryMacMute() }
+                        .accessibilityIdentifier("skydive.retryMute")
+                    Button("Restore Mac Mic…") { confirmMacMicRestore = true }
+                        .accessibilityIdentifier("skydive.restoreMacMic")
+                }
+                .font(.footnote)
+                .confirmationDialog("Restore the Mac microphone?", isPresented: $confirmMacMicRestore, titleVisibility: .visible) {
+                    Button("Restore Mac Mic", role: .destructive) { model.restoreMacMic() }
+                    Button("Keep It Muted", role: .cancel) {}
+                } message: {
+                    Text(Self.restoreMacMicWarning)
+                }
+            } else if model.offersListenerCheck {
+                Button("Check Skydive Mic") { model.checkMacListener() }
+                    .font(.footnote)
+                    .accessibilityIdentifier("skydive.checkMic")
+            }
+            if model.features.dictates {
+                Picker("Voice", selection: $model.dictateText) {
+                    Text("Dictate").tag(true)
+                    Text("Live Voice").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .font(.footnote)
+                .accessibilityIdentifier("skydive.voiceMode")
+                Text(model.dictateText
+                     ? "Dictate: a held press becomes text on the Mac (on-device), comes back here to review, then Insert types it into the app for you to send on the Mac. The Mac's microphone and input are never changed, and BlackHole isn't needed."
+                     : "Live Voice: your voice goes into the Mac's virtual microphone for the agent or app to hear, as before.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            } else if model.features.contains(.focusedTalk) {
+                Toggle("Dictate text", isOn: $model.dictateText)
+                    .font(.footnote)
+                    .accessibilityIdentifier("skydive.dictateText")
+                Text(model.dictateText
+                     ? "Talk comes back here as text, recognized on the Mac, for you to check and insert. Nothing is typed until you do."
+                     : "Talk goes into the app in front on the Mac. The Mac decides what to press, from its own settings.")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             if !model.mic.routeSummary.isEmpty {
                 Text(model.mic.routeSummary).font(.caption).foregroundStyle(.secondary)

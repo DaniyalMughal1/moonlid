@@ -27,6 +27,9 @@ public enum RecoveryAgentAction: Equatable, Sendable {
     case terminateHost(pid: Int32, EnforcementReason)
     /// The host is gone and left SleepDisabled on: tell the owner once.
     case noticeSleepStillDisabled
+    /// The host crashed (or was ended for an overdue timed hold) and the owner keeps it
+    /// running: open this executable's app again, once its changes were put back.
+    case relaunchHost(path: String)
 }
 
 /// One check's inputs, read by the agent.
@@ -64,6 +67,9 @@ public struct RecoveryAgentPolicy: Equatable, Sendable {
     public static let recheckTimeout: TimeInterval = 60
     /// Minimum gap between restore attempts while changes remain.
     public static let recoverInterval: TimeInterval = 15
+    /// At most this many relaunches within `relaunchWindow`: a host that keeps crashing stays down.
+    public static let relaunchLimit = 3
+    public static let relaunchWindow: TimeInterval = 3_600
 
     public private(set) var health: HostHealth = .idle
     public private(set) var firstSeenDownAt: Date?
@@ -73,6 +79,11 @@ public struct RecoveryAgentPolicy: Equatable, Sendable {
     private var lastRecoverAt: Date?
     private var lastOutstanding: Int?
     private var sleepNoticeKey: String?
+    /// The host instance already relaunched (boot/pid), and when relaunches happened.
+    private var relaunchedKey: String?
+    private var relaunchTimes: [Date] = []
+    /// Ended by the agent for a safety stop: never opened again (its hold would resume).
+    private var endedForSafety: Int32?
 
     public init() {}
 
@@ -83,6 +94,14 @@ public struct RecoveryAgentPolicy: Equatable, Sendable {
         case .failed, .staleBoot, .idle: true
         case .healthy, .restartGrace: false
         }
+    }
+
+    /// Whether a check needs macOS's sleep setting: only when the host turned it off and may be
+    /// gone (the only time it is used). A healthy host never costs a `pmset` read.
+    public static func needsSleepReading(_ beat: HostHeartbeat?, now: Date, currentBoot: String, hostAlive: Bool) -> Bool {
+        guard let beat, beat.sleepDisabledByHost == true, !beat.cleanExit else { return false }
+        return HostHealthPolicy.evaluate(beat, now: now, currentBoot: currentBoot,
+                                         processAlive: { _ in hostAlive }, firstSeenDownAt: nil) != .healthy
     }
 
     public mutating func check(_ o: RecoveryAgentObservation) -> [RecoveryAgentAction] {
@@ -123,8 +142,23 @@ public struct RecoveryAgentPolicy: Equatable, Sendable {
                     actions.append(.noticeSleepStillDisabled)
                 }
             }
+            if let path = relaunchPath(o) { actions.append(.relaunchHost(path: path)) }
         }
         return actions
+    }
+
+    /// Only a crash in this boot (never a clean quit or a hung process that is still there),
+    /// only with the owner's Start at Login on, once per crashed instance, and rate limited.
+    private mutating func relaunchPath(_ o: RecoveryAgentObservation) -> String? {
+        guard case .failed = health, !o.hostProcessAlive, let beat = o.beat, beat.relaunchAfterCrash == true,
+              let path = beat.hostPath, endedForSafety != beat.pid else { return nil }
+        let key = "\(beat.bootSessionID)/\(beat.pid)"
+        guard relaunchedKey != key else { return nil }
+        relaunchTimes.removeAll { o.now.timeIntervalSince($0) >= Self.relaunchWindow }
+        guard relaunchTimes.count < Self.relaunchLimit else { return nil }
+        relaunchedKey = key
+        relaunchTimes.append(o.now)
+        return path
     }
 
     private func shouldRecover(_ o: RecoveryAgentObservation) -> Bool {
@@ -161,6 +195,7 @@ public struct RecoveryAgentPolicy: Equatable, Sendable {
         }
         if o.now.timeIntervalSince(sent) >= Self.recheckTimeout, terminatedPID != beat.pid {
             terminatedPID = beat.pid
+            if case .safety = reason { endedForSafety = beat.pid }
             actions.append(.terminateHost(pid: beat.pid, reason))
         }
     }

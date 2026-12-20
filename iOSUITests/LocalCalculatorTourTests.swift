@@ -25,6 +25,79 @@ final class LocalCalculatorTourTests: XCTestCase {
         tour(prefix: "landscape")
     }
 
+    /// A short landscape window's scientific keypad draws 24–27 pt circles. Each key answers across
+    /// its whole cell and half the gap around it: neighbours meet without overlapping, a touch on
+    /// a cell's corner (outside the circle) still presses that key, and Exit Demo stays clear.
+    @MainActor
+    func testLandscapeKeysAnswerAcrossTheirCells() throws {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        enterDemo()
+        setCalculatorInFunctionTrayEditor(shown: true)
+        revealControls(calculatorButton)
+        calculatorButton.tap()
+        let result = element("Result")
+        XCTAssertTrue(result.waitForExistence(timeout: 3), "the panel opens")
+        let expand = app.buttons["Scientific"].firstMatch
+        XCTAssertTrue(expand.waitForExistence(timeout: 3))
+        expand.tap()
+        XCTAssertTrue(calculatorKey("sine").waitForExistence(timeout: 3), "the scientific keypad")
+        sleep(1)
+        snapshot("landscape-scientific-keys")
+
+        let rows = [["7", "8", "9"], ["4", "5", "6"], ["1", "2", "3"]]
+        let frames = rows.map { $0.map { calculatorKey($0).frame } }
+        print("Key touch areas: \(zip(rows.joined(), frames.joined()).map { "\($0) \($1)" })")
+        for frame in frames.joined() {
+            // The cell's shorter side is the circle; the touch area adds the 6 pt gap around it.
+            XCTAssertGreaterThanOrEqual(min(frame.width, frame.height), 30, "\(frame): wider than its circle")
+        }
+        for row in frames {
+            for (a, b) in zip(row, row.dropFirst()) {
+                XCTAssertEqual(b.minX - a.maxX, 0, accuracy: 1, "side by side keys meet: \(a) \(b)")
+                XCTAssertLessThan(a.intersection(b).width, 1, "and don't overlap")
+            }
+        }
+        for (upper, lower) in zip(frames, frames.dropFirst()) {
+            for (a, b) in zip(upper, lower) {
+                XCTAssertEqual(b.minY - a.maxY, 0, accuracy: 1, "stacked keys meet: \(a) \(b)")
+                XCTAssertLessThan(a.intersection(b).height, 1, "and don't overlap")
+            }
+        }
+        let exit = app.buttons["Exit Demo"]
+        XCTAssertTrue(exit.exists)
+        // Every key below the display, read from one snapshot of the screen (the controls fade
+        // with Auto-hide, so a live query could change under the loop).
+        let tree = try XCTUnwrap(try? app.snapshot())
+        func buttons(_ node: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
+            (node.elementType == .button ? [node] : []) + node.children.flatMap(buttons)
+        }
+        let left = calculatorKey("sine").frame.minX - 4, right = calculatorKey("Equals").frame.maxX + 4
+        let keys = buttons(tree).filter { $0.frame.minY >= result.frame.maxY - 1 && $0.frame.minX >= left
+            && $0.frame.maxX <= right }
+        XCTAssertGreaterThanOrEqual(keys.count, 36, "the whole scientific keypad")
+        for key in keys where key.frame.intersects(exit.frame) {
+            XCTFail("\(key.label) at \(key.frame) reaches Exit Demo at \(exit.frame)")
+        }
+        XCTAssertTrue(exit.isHittable, "Exit Demo stays reachable")
+
+        // Corners of the cells, outside each drawn circle: 7 + 8 = 15.
+        func tapCorner(_ label: String, _ dx: CGFloat, _ dy: CGFloat) {
+            calculatorKey(label).coordinate(withNormalizedOffset: CGVector(dx: dx, dy: dy)).tap()
+        }
+        calculatorKey("All Clear").tap()
+        tapCorner("7", 0.08, 0.08)
+        tapCorner("Plus", 0.92, 0.08)
+        tapCorner("8", 0.92, 0.92)
+        tapCorner("Equals", 0.08, 0.92)
+        XCTAssertEqual((result.value as? String)?.components(separatedBy: "= ").last, "15", "corner touches press their keys")
+        snapshot("landscape-scientific-corner-touches")
+
+        // Back to the basic keypad for the next run.
+        app.buttons["Basic"].firstMatch.tap()
+        exit.tap()
+    }
+
     @MainActor
     private func tour(prefix: String) {
         enterDemo()
@@ -137,15 +210,24 @@ final class LocalCalculatorTourTests: XCTestCase {
             // A landscape iPhone shows Settings as a sidebar beside the page;
             // the tap scrolls the sidebar itself (its rows never report
             // hittable, so `reveal` can't judge them).
-            if !app.collectionViews["Sidebar"].exists { reveal(controls) }
+            let sidebar = app.collectionViews["Sidebar"].exists
+            if !sidebar { reveal(controls) }
             XCTAssertTrue(controls.waitForExistence(timeout: 5))
             controls.tap()
             XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 3))
+            // `reveal` measures the page by index, so let the push finish first: mid-push both
+            // pages are on screen and the outgoing one vanishes under the query.
+            if !sidebar {
+                XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 3), "the push to Controls finished")
+            }
         }
         let edit = app.buttons["Edit Function Tray"].firstMatch
         reveal(edit)
         XCTAssertTrue(edit.isHittable)
         edit.tap()
+        XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH 'Function Tray'")).firstMatch
+            .waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["Controls"].waitForNonExistence(timeout: 3), "the push to the tray editor finished")
         let toggle = app.switches.matching(NSPredicate(format: "label BEGINSWITH 'Calculator'")).firstMatch
         reveal(toggle)
         XCTAssertTrue(toggle.waitForExistence(timeout: 3))
@@ -215,7 +297,12 @@ final class LocalCalculatorTourTests: XCTestCase {
         guard let page = app.collectionViews.allElementsBoundByIndex.last else { return }
         let band = bottom - top
         let screen = app.coordinate(withNormalizedOffset: .zero)
-        let margin = page.frame.minX + 8
+        // In a row's own leading padding: clear of the safe-area edge (in landscape the few
+        // points beside the Dynamic Island don't scroll the page; rows start inside the safe
+        // area) and of the row's controls, which start further in. A fixed fraction of the width
+        // landed on the Controls page's segmented pickers on a wider phone (an iPhone Duo).
+        let row = page.cells.firstMatch
+        let margin = row.exists ? row.frame.minX + 6 : page.frame.minX + max(8, page.frame.width * 0.12)
         let from = screen.withOffset(CGVector(dx: margin, dy: top + band * 0.6))
         let to = screen.withOffset(CGVector(dx: margin, dy: top + band * 0.1))
         var lastFrame: CGRect?

@@ -95,7 +95,7 @@ else fail "GPL-3.0 text" "LICENSE.txt missing or incomplete"; fi
 NOT="$MNT/THIRD_PARTY_NOTICES.txt"
 if [ -f "$NOT" ]; then
   missing=""
-  for w in MeowDisplay OpenDisplay Freefall Sparkle swift-crypto CPython 'Not affiliated'; do grep -q "$w" "$NOT" || missing="$missing $w"; done
+  for w in MeowDisplay OpenDisplay swift-crypto 'Not affiliated'; do grep -q "$w" "$NOT" || missing="$missing $w"; done
   if [ -z "$missing" ]; then pass "third-party notices" "THIRD_PARTY_NOTICES.txt names upstream, bundled parts, non-affiliation"; else fail "third-party notices" "doesn't mention:$missing"; fi
 else fail "third-party notices" "THIRD_PARTY_NOTICES.txt missing"; fi
 LD="$MNT/Licenses"
@@ -156,7 +156,7 @@ BUNDLE_ID="$(pget CFBundleIdentifier)"
 VER="$(pget CFBundleShortVersionString)"; BLD="$(pget CFBundleVersion)"
 info "identity" "$BUNDLE_ID, version $VER ($BLD), macOS $(pget LSMinimumSystemVersion)+, $(lipo -archs "$APP/Contents/MacOS/Moonlid" 2>/dev/null)"
 if [ -f "$BI" ] && grep -q "^Moonlid $VER (build $BLD)$" "$BI"; then pass "version" "Info.plist matches BUILD-INFO.txt"; else fail "version" "Info.plist $VER ($BLD) doesn't match BUILD-INFO.txt"; fi
-if [ -z "$(pget SUFeedURL)" ] && [ -z "$(pget SUPublicEDKey)" ]; then pass "no update feed" "no SUFeedURL/SUPublicEDKey: can't take MeowDisplay updates"; else fail "no update feed" "Sparkle feed or key present"; fi
+if [ -z "$(pget SUFeedURL)" ] && [ -z "$(pget SUPublicEDKey)" ]; then pass "no update feed" "no SUFeedURL/SUPublicEDKey: can't take MeowDisplay updates"; else fail "no update feed" "an update feed or key is present"; fi
 
 # Every Mach-O file, with its signature details.
 find "$APP" -type f -print0 | while IFS= read -r -d '' f; do
@@ -218,37 +218,14 @@ else
   info "provisioning profile" "none (the app claims no restricted entitlement)"; PTYPE=none
 fi
 
-if [ -d "$APP/Contents/Resources/Freefall" ]; then
-  FF="$APP/Contents/Resources/Freefall"
-  okn=""
-  for f in LICENSE NOTICE.txt manifest.json SKYDIVE_BUNDLE.json; do [ -f "$FF/$f" ] || okn="$okn $f"; done
-  ls "$FF"/python/lib/python3.*/LICENSE.txt >/dev/null 2>&1 || okn="$okn python/LICENSE.txt"
-  if [ -z "$okn" ]; then pass "Freefall notices" "LICENSE, NOTICE.txt, CPython LICENSE.txt, manifest.json"; else fail "Freefall notices" "missing:$okn"; fi
-  NOLIC=""
-  for d in "$FF"/python/lib/python3.*/site-packages/*.dist-info; do
-    ls "$d" | grep -qiE 'licen|copying|notice' || NOLIC="$NOLIC $(basename "$d" .dist-info)"
-  done
-  if [ -z "$NOLIC" ]; then pass "package licenses" "every bundled Python package carries its license"
-  else info "package licenses" "no license file in:$NOLIC (pyobjc's MIT text is in pyobjc_framework_cocoa; onnxruntime's in its package folder)"; fi
-  info "Freefall runtime" "$(lipo -archs "$FF/python/bin/python3" 2>/dev/null) only: Freefall runs on Apple silicon Macs"
-else
-  info "Freefall runtime" "not included in this build"
-fi
-
-# Home-folder paths compiled into the code (privacy). In Moonlid's own code
-# (built here) they would be the builder's; inside the bundled runtime they come
-# from third-party prebuilt wheels and are reported, not judged.
-OWN=0 OWNFILES="" THIRD=0 THIRDFILES=0
+# Home-folder paths compiled into the code (privacy): they would be the builder's.
+OWN=0 OWNFILES=""
 while IFS=$'\t' read -r kind f; do
   n="$( { LC_ALL=C grep -a -o -E '/Users/[A-Za-z0-9._-]+/' "$f" 2>/dev/null || true; } | { grep -v -x -E '/Users/(Shared|runner|admin)/' || true; } | wc -l | tr -d ' ')"
   [ "$n" -gt 0 ] || continue
-  case "${f#"$APP"/}" in
-    Contents/Resources/Freefall/*) THIRD=$((THIRD + n)); THIRDFILES=$((THIRDFILES + 1)) ;;
-    *) OWN=$((OWN + n)); OWNFILES="$OWNFILES ${f#"$APP"/}" ;;
-  esac
+  OWN=$((OWN + n)); OWNFILES="$OWNFILES ${f#"$APP"/}"
 done < "$TMP/macho.txt"
 if [ "$OWN" = 0 ]; then pass "no builder paths" "no /Users/<name>/ strings in Moonlid's own code"; else wrn "no builder paths" "$OWN in:$OWNFILES"; fi
-[ "$THIRD" = 0 ] || info "third-party build paths" "$THIRD /Users/... strings in $THIRDFILES prebuilt Freefall runtime files (left by their upstream builds)"
 
 # ---------- distribution ----------
 section "Distribution (Developer ID + notarization)"

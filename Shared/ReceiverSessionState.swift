@@ -54,6 +54,31 @@ enum ReceiverSessionPhase: String, Equatable {
 /// What an interruption overlay should say. One presentation model for the
 /// pause overlay and both reconnect states, so there is no second overlay
 /// system and the two can never stack.
+/// What the stream shows over the picture. After a drop, the session counts
+/// as recovered only once a fresh frame arrives: a socket that reconnected
+/// but hasn't delivered a picture yet still reads "Reconnecting…", so the
+/// last frozen frame is never presented as live. Without video (trackpad
+/// mode) there is no frame to wait for.
+enum ReceiverRecoveryPresentation {
+    static func interruption(session: ReceiverSessionState, awaitingFrameAfterRecovery: Bool,
+                             videoEnabled: Bool) -> ReceiverSessionInterruption? {
+        if let interruption = session.interruption { return interruption }
+        guard awaitingFrameAfterRecovery, videoEnabled,
+              session.phase == .connecting || session.phase == .connected else { return nil }
+        return .reconnecting
+    }
+
+    /// Whether this snapshot starts waiting for a fresh frame (a drop of a
+    /// session that had been live), ends it (the session is over), or leaves it.
+    static func awaitingAfter(_ snapshot: ReceiverSessionState, awaiting: Bool) -> Bool {
+        switch snapshot.phase {
+        case .reconnecting, .reconnectFailed: return snapshot.hasEverConnected ? true : awaiting
+        case .disconnected, .peerDisconnected, .unrecoverable: return false
+        case .connecting, .connected, .paused: return awaiting
+        }
+    }
+}
+
 enum ReceiverSessionInterruption: Equatable {
     case paused
     case reconnecting
@@ -84,6 +109,20 @@ enum ReceiverSessionInterruption: Equatable {
     /// Only a failed recovery offers a manual retry. Pause is the Mac's call,
     /// and an incompatible peer will never become compatible by retrying.
     var offersManualReconnect: Bool { self == .reconnectFailed || self == .peerDisconnected }
+
+    /// The stream's Retry now: also while automatic recovery is still
+    /// trying, so nobody has to wait out its backoff.
+    var offersRetryNow: Bool { offersManualReconnect || self == .reconnecting }
+
+    /// What to say while recovering without a local network: with a Remote
+    /// route, recovery carries on over it; without one, nothing can reach
+    /// the Mac until this device is back on Wi-Fi.
+    static func networkNote(_ interruption: ReceiverSessionInterruption, localNetworkAvailable: Bool,
+                            remoteRouteConfigured: Bool) -> String? {
+        guard interruption == .reconnecting || interruption == .reconnectFailed,
+              !localNetworkAvailable, !remoteRouteConfigured else { return nil }
+        return String(localized: "Waiting for Wi-Fi. Moonlid reconnects when this iPhone is back on your Mac's network.")
+    }
 
     /// Both "gave up" states can otherwise trap the user on the receiver
     /// surface indefinitely — `unrecoverable` doesn't even offer a retry.
@@ -290,6 +329,20 @@ struct ReceiverSessionState: Equatable {
         reconnectAttempt = 0
         reconnectAttemptInFlight = false
         automaticReconnectEnabled = true
+        generation &+= 1
+        return true
+    }
+
+    /// New evidence after the quick retries were spent (the network came
+    /// back, a wake, the paired Mac seen again): one more automatic run with a
+    /// fresh budget. Only after an unexpected loss with automatic recovery
+    /// still allowed; never after a disconnect, a Mac goodbye or Cancel.
+    mutating func resumeAfterEvidence(autoReconnectPreferenceEnabled: Bool) -> Bool {
+        guard phase == .reconnectFailed, autoReconnectPreferenceEnabled, automaticReconnectEnabled,
+              lossReason?.isAutomaticallyRecoverable == true else { return false }
+        phase = .reconnecting
+        reconnectAttempt = 0
+        reconnectAttemptInFlight = false
         generation &+= 1
         return true
     }

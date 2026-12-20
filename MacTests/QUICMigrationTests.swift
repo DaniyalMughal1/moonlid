@@ -18,7 +18,7 @@ final class QUICMigrationTests: XCTestCase {
         state.transportBegan(generation: generation)
         _ = state.acceptHello(generation: generation, intendedPeerID: "P", claimedPeerID: "P",
                               authenticatedSPKI: pin, currentPinnedSPKI: pin,
-                              receiverSupportsInvitations: true, needsSenderApproval: false)
+                              needsSenderApproval: false)
         XCTAssertTrue(state.receiverResponded(.accepted, generation: generation))
     }
 

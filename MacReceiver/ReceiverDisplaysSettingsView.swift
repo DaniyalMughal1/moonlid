@@ -27,15 +27,14 @@ private struct ReceiverDisplaysPage: View {
                     Toggle("Video", isOn: Binding(
                         get: { receiver.videoEnabled },
                         set: { receiver.requestVideoEnabled($0) }))
-                        .disabled(!receiver.connected || !receiver.macSupportsVideoControl)
+                        .disabled(!receiver.connected || !receiver.macSupported)
                     ReceiverCaption("Turning video off asks the other Mac to stop streaming its screen while staying connected.")
                 }
             }
 
             displayModeSection
 
-            if receiver.confirmedDisplayMode == .mirror,
-               receiver.macProtocolVersion >= WireProtocol.mirrorDisplayWireVersion {
+            if receiver.confirmedDisplayMode == .mirror, receiver.macSupported {
                 Section {
                     mirrorDisplaySource
                 } header: {
@@ -45,8 +44,7 @@ private struct ReceiverDisplaysPage: View {
                 }
             }
 
-            if receiver.confirmedDisplayMode == .extend,
-               receiver.macProtocolVersion >= WireProtocol.extendShapeWireVersion {
+            if receiver.confirmedDisplayMode == .extend, receiver.macSupported {
                 Section {
                     extendShape
                 } header: {

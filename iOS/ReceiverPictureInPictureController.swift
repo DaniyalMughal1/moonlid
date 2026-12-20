@@ -60,9 +60,7 @@ final class ReceiverPictureInPictureController: NSObject, ObservableObject {
         // Only a live session may carry the picture into the background on
         // its own; an interrupted or Video Off session, or Home, never auto-starts.
         controller.canStartPictureInPictureAutomaticallyFromInline = newConditions.startsAutomaticallyFromInline
-        if playbackSource.setPaused(!newConditions.showsLiveVideo) {
-            controller.invalidatePlaybackState()
-        }
+        refreshPlaybackState()
         if lifecycle.isShowingWindow, !newConditions.sustainsActiveWindow {
             Log.info("pip: closing — session no longer shows the Mac")
             controller.stopPictureInPicture()
@@ -81,18 +79,47 @@ final class ReceiverPictureInPictureController: NSObject, ObservableObject {
     // MARK: - App lifecycle
 
     func sceneDidBackground(deviceLocked: Bool) -> ReceiverPictureInPictureLifecycle.BackgroundAction {
-        lifecycle.sceneDidBackground(deviceLocked: deviceLocked)
+        let action = lifecycle.sceneDidBackground(deviceLocked: deviceLocked)
+        if action == .holdLocked { refreshPlaybackState() }
+        return action
     }
 
     func sceneDidActivate() {
-        if lifecycle.sceneDidActivate() {
+        let stopWindow = lifecycle.sceneDidActivate()
+        refreshPlaybackState()
+        if stopWindow {
             Log.info("pip: returned to the app — restoring the full receiver")
             stop()
         }
     }
 
-    func deviceWillLock() {
-        lifecycle.deviceWillLock()
+    /// The device is locking: whether the session sleeps or is kept hidden
+    /// (`ReceiverPictureInPictureLifecycle.deviceWillLock`).
+    func deviceWillLock() -> ReceiverPictureInPictureLifecycle.LockAction {
+        let action = lifecycle.deviceWillLock()
+        if action == .holdLocked { refreshPlaybackState() }
+        return action
+    }
+
+    /// The device unlocked. Closes the window itself when App Lock forbids
+    /// any picture of the Mac until it is unlocked in the app.
+    func deviceDidUnlock(appActive: Bool, appLocked: Bool) -> ReceiverPictureInPictureLifecycle.UnlockAction {
+        let action = lifecycle.deviceDidUnlock(appActive: appActive, appLocked: appLocked)
+        refreshPlaybackState()
+        if action == .closeWindowForAppLock {
+            Log.info("pip: unlocked with App Lock locked — closing the window")
+            stop()
+        }
+        return action
+    }
+
+    /// The window shows paused (and the picture stays hidden) while a lock
+    /// is held or the session doesn't show live video.
+    private func refreshPlaybackState() {
+        guard let controller else { return }
+        if playbackSource.setPaused(!conditions.showsLiveVideo || lifecycle.holdsLockedSession) {
+            controller.invalidatePlaybackState()
+        }
     }
 
     // MARK: - Controller ownership

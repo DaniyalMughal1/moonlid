@@ -11,12 +11,6 @@ import UniformTypeIdentifiers
 // engine shares this service's identity ledger, so a window keeps one
 // `gen` across modes and a tile picked in Mirror is accepted in Window mode.
 
-/// What the thumbnail scheduler should do with one request, given the cache.
-enum ThumbnailPlan: Equatable {
-    case sendCached
-    case capture
-}
-
 /// Pure scheduling rules (tested): merge requests in the receiver's priority
 /// order, answer fresh stills from the cache, never starve windows late in the list.
 struct ThumbnailScheduler: Equatable {
@@ -726,8 +720,6 @@ final class WindowBrowserService: @unchecked Sendable {
             defer { self?.queue.async { self?.displayStillsBusy = false } }
             for d in wanted {
                 guard let self, self.stillCaptureGeneration == authority else { return }
-                // No display still while the Mac asks for its password: it could show the prompt.
-                guard !PrivacyShieldWindows.isUnlocking else { continue }
                 let cfg = SCStreamConfiguration()
                 let requestedDetail = detail?.id == d.displayID ? detail : nil
                 let display = CGRect(x: 0, y: 0, width: max(d.width, 1), height: max(d.height, 1))
@@ -747,16 +739,16 @@ final class WindowBrowserService: @unchecked Sendable {
                     cfg.height = max(Int(CGFloat(width) * display.height / display.width) & ~1, 2)
                 }
                 cfg.showsCursor = false
-                // MeowDisplay's own windows (prompts, privacy cover) never appear in a still.
+                // MeowDisplay's own windows (prompts) never appear in a still.
                 let own = (try? await ShareableContent.content())?
                     .applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier } ?? []
                 let filter = SCContentFilter(display: d, excludingApplications: own, exceptingWindows: [])
-                guard self.stillCaptureGeneration == authority, !PrivacyShieldWindows.isUnlocking else { return }
+                guard self.stillCaptureGeneration == authority else { return }
                 guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) else { continue }
                 let jpeg = requestedDetail == nil ? Self.jpeg(image, quality: 0.6) : Self.detailJPEG(image)
                 guard let jpeg else { continue }
                 self.queue.async { [weak self] in
-                    guard let self, self.stillCaptureGeneration == authority, !PrivacyShieldWindows.isUnlocking else { return }
+                    guard let self, self.stillCaptureGeneration == authority else { return }
                     var message: [String: Any] = ["type": WireMessage.displayThumbnail, "id": Int(d.displayID),
                                                   "jpeg": jpeg.base64EncodedString()]
                     if let requestedDetail {

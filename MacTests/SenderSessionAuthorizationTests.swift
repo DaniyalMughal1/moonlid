@@ -12,11 +12,9 @@ final class SenderSessionAuthorizationTests: XCTestCase {
 
     /// A verified hello for peer "P" on `generation`.
     private func verifiedHello(_ state: inout SenderSessionAuthorizationState, generation: UInt64,
-                               supportsInvitations: Bool = true,
                                needsSenderApproval: Bool = false) -> SenderSessionAuthorizationState.HelloOutcome {
         state.acceptHello(generation: generation, intendedPeerID: "P", claimedPeerID: "P",
                           authenticatedSPKI: pinP, currentPinnedSPKI: pinP,
-                          receiverSupportsInvitations: supportsInvitations,
                           needsSenderApproval: needsSenderApproval)
     }
 
@@ -178,17 +176,6 @@ final class SenderSessionAuthorizationTests: XCTestCase {
         XCTAssertTrue(accepted.isAdmitted)
     }
 
-    func testLegacyReceiverIsAdmittedPerVerifiedConnection() {
-        var state = SenderSessionAuthorizationState()
-        state.transportBegan(generation: 1)
-        _ = verifiedHello(&state, generation: 1, supportsInvitations: false)
-        XCTAssertTrue(state.isAdmitted)
-        state.transportBegan(generation: 2)
-        XCTAssertFalse(state.isAdmitted, "a new connection must re-prove identity first")
-        _ = verifiedHello(&state, generation: 2, supportsInvitations: false)
-        XCTAssertTrue(state.isAdmitted(generation: 2))
-    }
-
     func testNewAdmissionIsReportedOncePerConnection() {
         var state = admittedConnection(generation: 1)
         let first = state.consumeNewAdmission()
@@ -233,7 +220,7 @@ final class SenderSessionAuthorizationTests: XCTestCase {
         state.transportBegan(generation: 1)
         let outcome = state.acceptHello(generation: 1, intendedPeerID: "P", claimedPeerID: "Q",
                                         authenticatedSPKI: pinP, currentPinnedSPKI: pinP,
-                                        receiverSupportsInvitations: true, needsSenderApproval: false)
+                                        needsSenderApproval: false)
         XCTAssertEqual(outcome, .rejected(.identityMismatch))
         // Nothing was recorded that readiness, admission or a per-peer
         // policy lookup could build on.
@@ -249,7 +236,7 @@ final class SenderSessionAuthorizationTests: XCTestCase {
         state.transportBegan(generation: 1)
         XCTAssertEqual(state.acceptHello(generation: 1, intendedPeerID: "P", claimedPeerID: nil,
                                          authenticatedSPKI: pinP, currentPinnedSPKI: pinP,
-                                         receiverSupportsInvitations: true, needsSenderApproval: false),
+                                         needsSenderApproval: false),
                        .rejected(.identityMismatch))
     }
 
@@ -259,15 +246,15 @@ final class SenderSessionAuthorizationTests: XCTestCase {
         // Forgotten (no pin) and re-paired with a different key.
         XCTAssertEqual(state.acceptHello(generation: 1, intendedPeerID: "P", claimedPeerID: "P",
                                          authenticatedSPKI: pinP, currentPinnedSPKI: nil,
-                                         receiverSupportsInvitations: true, needsSenderApproval: false),
+                                         needsSenderApproval: false),
                        .rejected(.trustRevokedOrChanged))
         XCTAssertEqual(state.acceptHello(generation: 1, intendedPeerID: "P", claimedPeerID: "P",
                                          authenticatedSPKI: pinP, currentPinnedSPKI: pinQ,
-                                         receiverSupportsInvitations: true, needsSenderApproval: false),
+                                         needsSenderApproval: false),
                        .rejected(.trustRevokedOrChanged))
         XCTAssertEqual(state.acceptHello(generation: 1, intendedPeerID: "P", claimedPeerID: "P",
                                          authenticatedSPKI: nil, currentPinnedSPKI: pinP,
-                                         receiverSupportsInvitations: true, needsSenderApproval: false),
+                                         needsSenderApproval: false),
                        .rejected(.trustRevokedOrChanged))
         XCTAssertNil(state.verifiedGeneration)
     }
@@ -277,7 +264,7 @@ final class SenderSessionAuthorizationTests: XCTestCase {
         state.transportBegan(generation: 2)
         let outcome = state.acceptHello(generation: 2, intendedPeerID: "P", claimedPeerID: "P",
                                         authenticatedSPKI: pinQ, currentPinnedSPKI: pinP,
-                                        receiverSupportsInvitations: true, needsSenderApproval: false)
+                                        needsSenderApproval: false)
         XCTAssertEqual(outcome, .rejected(.trustRevokedOrChanged))
         XCTAssertFalse(state.receiverResponded(.accepted, generation: 2))
         XCTAssertFalse(state.isAdmitted)
@@ -331,7 +318,7 @@ final class SenderSessionAuthorizationTests: XCTestCase {
         authorization.transportBegan(generation: 7)
         XCTAssertEqual(authorization.acceptHello(generation: 7, intendedPeerID: "P", claimedPeerID: "P",
                                                  authenticatedSPKI: pinP, currentPinnedSPKI: pinP,
-                                                 receiverSupportsInvitations: true, needsSenderApproval: false),
+                                                 needsSenderApproval: false),
                        .firstConnection)
         XCTAssertNil(authorization.captureOwner(requested: nil))
         XCTAssertTrue(authorization.receiverResponded(.accepted, generation: 7))

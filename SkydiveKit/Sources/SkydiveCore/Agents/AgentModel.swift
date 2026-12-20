@@ -18,6 +18,8 @@ public struct AgentID: RawRepresentable, Codable, Hashable, Sendable, Expressibl
     public static let manual: AgentID = "manual"
     public static let skydive: AgentID = "skydive"
     public static let freefall: AgentID = "freefall"
+    /// OpenDive (Gemini, cloud): registered only in the optional Mac build, after the owner turns it on there.
+    public static let openDive: AgentID = "opendive"
 
     /// Registered ids: lowercase letters, digits, dots and dashes, 1–64 characters.
     public var isWellFormed: Bool {

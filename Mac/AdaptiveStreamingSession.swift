@@ -244,10 +244,6 @@ final class AdaptiveStreamingMonitor: @unchecked Sendable {
         return writes
     }
 
-    func noteVideoPayload(bytes count: Int, now: TimeInterval) {
-        addPayload(bytes: Int64(max(count, 0)), firstSendAt: now)
-    }
-
     /// Adds payload counted on the sender's queue since the last publish.
     func addPayload(bytes count: Int64, firstSendAt first: TimeInterval) {
         lock.lock(); defer { lock.unlock() }

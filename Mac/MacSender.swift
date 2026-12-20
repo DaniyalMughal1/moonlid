@@ -21,6 +21,7 @@ import CryptoKit
 import Security
 import CoreMedia
 import AppKit
+import MoonlidRelayClient
 
 /// Capture-resolution / bitrate trade-off. The virtual display always runs at
 /// native size — only the captured/encoded stream is scaled, so lower presets
@@ -103,6 +104,8 @@ struct PhoneInfo: Decodable {
     var supportsControlChunks: Bool { (chunks ?? 0) >= ControlChunkWire.version }
     /// Takes `remoteEndpoints` reports (PROTOCOL.md 6.17); absent = not supported.
     let remoteEndpoints: Int?
+    /// Takes `relayEnroll` (Connect from Anywhere, PROTOCOL.md 6.21); absent = not supported.
+    let relay: Int?
     let addrs: [String]?  // every address the receiver is reachable on
                           // (PROTOCOL.md 6.4); probed for a cable upgrade
     let maxEncodeWide: Int?  // receiver's LEGACY decode ceiling in pixels
@@ -123,12 +126,9 @@ struct PhoneInfo: Decodable {
     // any receiver that predates codec advertisement entirely — always
     // treated as H.264-only, never as "unknown means everything", exactly
     // like `maxFPS` treats absence as the safe default rather than
-    // "unlimited". This field's presence (not the receiver's overall `pv`)
-    // is what gates codec negotiation — see `WireProtocol.
-    // hevcCodecWireVersion`'s doc comment for why: a receiver can cap its
-    // advertised `pv` below the wire's latest for reasons unrelated to
-    // codec support (MacReceiver does, for the unrelated Mirror-unavailable
-    // UI), while still fully implementing this milestone's codec messages.
+    // "unlimited". This field's presence (never the receiver's `pv`) is what
+    // gates codec negotiation and `streamCodecState`: H.264 is the universal
+    // baseline, HEVC an optional second codec only for a receiver that lists it.
     let codecs: [String]?
     let trayEnabled: Bool?   // receiver-local control UI state (protocol 6)
     let keyboardButtonEnabled: Bool?
@@ -154,12 +154,9 @@ struct PhoneInfo: Decodable {
     var kind: String { device ?? "device" }
     var protocolVersion: Int { pv ?? WireProtocol.assumedWhenAbsent }
     /// True only when the receiver explicitly listed `"hevc"` in `codecs`.
-    /// Deliberately NOT gated on `protocolVersion` — see `codecs`' and
-    /// `WireProtocol.hevcCodecWireVersion`'s doc comments: a receiver can
-    /// advertise a lower overall `pv` for reasons unrelated to codec
-    /// support (MacReceiver does), so overall `pv` is never a valid proxy
-    /// for "does this peer understand codec negotiation". A peer that omits
-    /// `codecs` entirely, or sends it without `"hevc"`, is always H.264-only.
+    /// Deliberately NOT gated on `protocolVersion` — see `codecs`' doc
+    /// comment. A peer that omits `codecs` entirely, or sends it without
+    /// `"hevc"`, is always H.264-only.
     /// Delegates to `CodecCapabilityProbe.receiverSupportsHEVC` (`Shared/`)
     /// so this exact decision is directly unit-testable without `PhoneInfo`.
     var receiverSupportsHEVC: Bool {
@@ -287,11 +284,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // API for callers.
     let statusSink = MacSenderStatusSink()
 
-    /// This session reached the Mac over a remote route (Tailscale): the Privacy Shield's remote
-    /// setting applies. Set before the session starts.
-    var isRemoteSession = false
-    /// The welcome went out (the device is connected). Runs on the main actor.
-    var onWelcomed: (@MainActor @Sendable () -> Void)?
 
     @MainActor var onStatus: ((String) -> Void)? {
         get { statusSink.onStatus }
@@ -406,9 +398,33 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     @MainActor var onClipboardMessage: ((_ generation: UInt64, _ message: [String: Any]) -> Void)?
     /// Skydive Remote: a `skydive` or `skydiveMic` message from the admitted connection
     /// `generation` (Mac/SkydiveHost.swift). Delivered in arrival order.
-    @MainActor var onSkydiveMessage: ((_ generation: UInt64, _ message: [String: Any]) -> Void)?
+    /// `played`: a microphone frame `skydiveMicFastPath` already handed to the player.
+    @MainActor var onSkydiveMessage: ((_ generation: UInt64, _ message: [String: Any], _ played: Bool) -> Void)?
+    /// Set once, before the connection starts; called on the network queue for each
+    /// `skydiveMic` message. True when the frame went straight to the Mac's player.
+    var skydiveMicFastPath: (@Sendable (_ message: [String: Any]) -> Bool)?
     /// Skydive Remote: `generation` just became the admitted connection.
     @MainActor var onSkydiveAdmitted: ((_ generation: UInt64) -> Void)?
+    /// Connect from Anywhere: a `relayEnroll` message from the admitted connection.
+    @MainActor var onRelayEnroll: ((RelayEnrollWire.Message) -> Void)?
+    /// Connect from Anywhere: an admitted connection to a device that takes `relayEnroll`.
+    @MainActor var onRelayAdmitted: (() -> Void)?
+    /// When the current connection was admitted (`queue` only).
+    private var admittedAt: Date?
+
+    /// How long ago the live connection was admitted; nil when none is
+    /// admitted and ready. Answers on the main actor.
+    func admittedAgo(reply: @escaping @MainActor @Sendable (TimeInterval?) -> Void) {
+        let selfBox = self.selfBox
+        queue.async {
+            var ago: TimeInterval?
+            if let sender = selfBox.currentOnQueue(), sender.sessionAuthorization.isAdmitted,
+               sender.transportController.isReady, let at = sender.admittedAt {
+                ago = Date().timeIntervalSince(at)
+            }
+            Task { @MainActor in reply(ago) }
+        }
+    }
     /// Display arrangement (PROTOCOL.md 6.10): shows the Mac owner's prompt for a request that
     /// passed every check; `decide` is called once. Nil: nothing can ask, so it is never applied.
     @MainActor var onDisplayArrangeConfirm: ((DisplayArrangementConfirmationRequest,
@@ -1009,8 +1025,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // new connection.
     private let sessionInputGrant = SessionInputGrantBox()
     private let inputRequestRevision = OSAllocatedUnfairLock(initialState: UInt64(0))
-    private var nativeAppGestureState = NativeAppGestureSessionState()
-    private var loggedNativeGestureLimitation = false
 
     // Liveness: both sides ping every 2s; if nothing arrives for 5s the link
     // is half-open (e.g. usbmuxd accepted but the device is gone) — reconnect.
@@ -1440,8 +1454,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// — an old/mirror-mode receiver simply ignores it), so every
     /// capture-start call site can send it unconditionally.
     private func sendExtendShapeState() {
-        guard let info = lastHello,
-              info.protocolVersion >= WireProtocol.extendShapeWireVersion else { return }
+        guard lastHello != nil else { return }
         // Always carries `desktopSize` (PROTOCOL.md 6.7: its presence tells
         // the receiver this Mac supports it).
         var dict = reportedExtendShape.wireFields
@@ -1530,8 +1543,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// the receiver's advertised capability alone, so a receiver sees a
     /// sane picker before the first frame.
     private func sendMaxFPSState() {
-        guard let info = lastHello,
-              info.protocolVersion >= WireProtocol.maxFPSWireVersion else { return }
+        guard let info = lastHello else { return }
         let width = capturePixelsWide
         let height = capturePixelsHigh
         let encoderSafeFPS = (width > 0 && height > 0)
@@ -1668,9 +1680,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// injection call site already gates on) and `sessionInputGrant` is this
     /// session's own live grant, so this always reports the exact
     /// `receiverInputIsAllowed()` result — never a stale cached copy, and
-    /// never another session's state. `state` is additive (pv 18+, see
-    /// `WireProtocol.sessionScopedInputConsentWireVersion`); `allowed`
-    /// alone remains a correct summary for every older peer.
+    /// never another session's state. `allowed` is a correct summary of
+    /// `state` (see `SessionInputWireState`).
     private func sendAllowInputState(state: SessionInputWireState? = nil) {
         if !trackpadPeekAllowed(generation: activeConnectionGeneration) { stopTrackpadPeek() }
         displayArrangement?.authorizationChanged()
@@ -1729,6 +1740,41 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                   self.sessionAuthorization.isAdmitted else { return }
             self.sendJSONObject(box.value)
         }
+    }
+
+    /// One-hold Talk: what the Mac's own profile asks for (never a key the phone named).
+    enum TalkKeyStroke: Sendable { case press, down, up }
+
+    /// One-hold Talk (Skydive): posts the Mac-side profile's shortcut through
+    /// this session's injector with exact modifiers, behind the same gates as
+    /// the phone's own keyboard: an admitted session with Control, capture
+    /// running, the unlocked desktop, never the lock screen. A release always
+    /// goes (the injector releases only what it holds). Returns whether it was
+    /// posted, not whether the app reacted. Main actor; runs on `queue`.
+    func postTalkKey(_ stroke: TalkKeyStroke, hidUsage: Int, modifiers: [String]) -> Bool {
+        let selfBox = self.selfBox
+        let work: () -> Bool = {
+            guard let self = selfBox.currentOnQueue(), let injector = self.inputInjector,
+                  let usage = HIDKeyUsage(rawValue: hidUsage) else { return false }
+            if stroke == .up {
+                injector.perform(for: .desktop) {
+                    injector.handleKeyboardUp(usage: usage, modifiers: modifiers, exactModifiers: true)
+                }
+                return true
+            }
+            guard self.sessionAuthorization.isAdmitted, self.privacyGate.allowsInput, !self.lockScreenActive,
+                  self.receiverKeyboardInputIsAllowed() else { return false }
+            injector.perform(for: .desktop) {
+                if stroke == .press {
+                    injector.handleKeyboardPress(usage, modifiers: modifiers, exactModifiers: true)
+                } else {
+                    injector.handleKeyboardDown(usage: usage, modifiers: modifiers, exactModifiers: true)
+                }
+            }
+            return true
+        }
+        if DispatchQueue.getSpecific(key: queueKey) != nil { return work() }
+        return queue.sync(execute: work)
     }
 
     /// The owner revoked this device's Files access in Settings: running transfers end now.
@@ -1893,7 +1939,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         // Nothing held from before (a key, a modifier, a drag) is carried into the view.
         inputInjector?.cancelActiveInput()
-        nativeAppGestureState.cancelAll()
         let view = LockScreenViewNumbers.next()
         lockScreenActive = true
         lockScreenGeneration = activeConnectionGeneration
@@ -1982,7 +2027,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         lockScreenIdleTimer?.cancel()
         lockScreenIdleTimer = nil
         inputInjector?.cancelActiveInput()
-        nativeAppGestureState.cancelAll()
         applyAdaptiveChangesDeferredByLockScreen()
         return true
     }
@@ -2078,7 +2122,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.resetCursorEcho()   // nothing of the pointer went out while locked
             } else {
                 self.inputInjector?.cancelActiveInput()
-                self.nativeAppGestureState.cancelAll()
                 // Nothing from before the lock is kept to be shown again (a replay or keyframe).
                 self.lastPixelBuffer = nil
                 self.diagnosticsLastCapturePTS = nil
@@ -2107,7 +2150,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 // leave a stuck key/button/touch behind, nor a magnify/rotate
                 // still "began" that would swallow the next grant's gesture.
                 self.inputInjector?.cancelActiveInput()
-                self.nativeAppGestureState.cancelAll()
                 self.sendJSONObject(["type": WireMessage.inputReset])
             }
             self.sendAllowInputState(state: state)
@@ -2120,8 +2162,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func sendVideoState() {
-        guard let info = lastHello,
-              info.protocolVersion >= WireProtocol.videoControlWireVersion else { return }
+        guard lastHello != nil else { return }
         // Video channel: over QUIC this keeps the state ordered with the
         // frames it describes; over TCP it is the same byte stream as ever.
         // While the Mac is locked every receiver is told video is off: it drops its last picture
@@ -2133,8 +2174,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func sendAudioState() {
-        guard let info = lastHello,
-              info.protocolVersion >= WireProtocol.audioWireVersion else { return }
+        guard lastHello != nil else { return }
         sendJSONObject(["type": WireMessage.audioState, "enabled": audioEnabled])
     }
 
@@ -2285,20 +2325,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         denySessionInput(state: .off)
     }
 
-    /// Lets go of anything this session's device holds down (keys, buttons, a drag), without
-    /// changing its grant: the Privacy Shield calls it before the Mac asks for its password.
-    func releaseHeldInput() {
-        let selfBox = self.selfBox
-        queue.async { selfBox.currentOnQueue()?.inputInjector?.cancelActiveInput() }
-    }
-
     func setVideoEnabled(_ enabled: Bool) {
         let selfBox = self.selfBox
         queue.async {
             guard let sender = selfBox.currentOnQueue() else { return }
             sender.desiredVideoEnabled = enabled
-            guard let info = sender.lastHello,
-                  info.protocolVersion >= WireProtocol.videoControlWireVersion else { return }
+            guard sender.lastHello != nil else { return }
             sender.applyVideoEnabled(enabled)
         }
     }
@@ -2447,7 +2479,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             } else if try await awaitMirrorDisplayReadiness(sessionGeneration: admittedGeneration) {
                 try await startMirrorOnceDisplayReturned(sessionGeneration: admittedGeneration)
             } else {
-                try await offerExtendOrFailMirror(info: admitted.info, sessionGeneration: admittedGeneration)
+                try await offerExtendOrFailMirror(sessionGeneration: admittedGeneration)
             }
 
         case .extend:
@@ -2648,14 +2680,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         try await startMirrorCaptureUsingPreference(sessionGeneration: sessionGeneration)
     }
 
-    private func offerExtendOrFailMirror(info: PhoneInfo, sessionGeneration: UInt64) async throws {
-        guard MirrorUnavailableOfferPolicy.shouldOffer(
-            hasUsablePhysicalDisplay: false, receiverProtocolVersion: info.protocolVersion
-        ) else {
-            throw NSError(domain: "MacSender", code: 1, userInfo: [
-                NSLocalizedDescriptionKey:
-                    "No display available to mirror — connect a display, or use Extend instead."])
-        }
+    private func offerExtendOrFailMirror(sessionGeneration: UInt64) async throws {
         guard authenticatedSession.isLive(generation: sessionGeneration) else { throw CancellationError() }
         mirrorUnavailableOfferGeneration = sessionGeneration
         Log.info("displayDebug: mirrorUnavailable offered generation=\(sessionGeneration)")
@@ -2697,11 +2722,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         mirrorUnavailableOfferGeneration = nil
         Log.info("displayDebug: mirrorUnavailable offer timed out generation=\(sessionGeneration)")
-        // Distinct error code (vs. the plain "no display" throw above) so
+        // Distinct error code (vs. every other Mirror start failure) so
         // `SenderController`'s start-failure handler can tell "the receiver
-        // never answered" apart from "declined immediately" and suppress
-        // auto-connect for this peer accordingly — see
-        // `mirrorUnavailableTimeoutErrorCode`.
+        // never answered" apart and suppress auto-connect for this peer
+        // accordingly — see `mirrorUnavailableTimeoutErrorCode`.
         throw NSError(domain: "MacSender", code: Self.mirrorUnavailableTimeoutErrorCode, userInfo: [
             NSLocalizedDescriptionKey:
                 "No display available to mirror — connect a display, or use Extend instead."])
@@ -3448,22 +3472,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let ticket = plan.ticket
         let stream: SCStream
         do {
-            // The Privacy Shield covers the Mac's own screens, never the device's picture.
-            // Off-screen ones too: the cover and its notice are registered before they appear.
-            let shieldIDs = Set(PrivacyShieldWindows.current)
-            var shield: [SCWindow] = []
-            let shieldClock = ContinuousClock.now
-            if !shieldIDs.isEmpty {
-                // Usually the answer that just listed the display. A password prompt must be seen
-                // as it is now, so that case asks again.
-                let content = try await ShareableContent.content(
-                    PrivacyShieldWindows.isUnlocking ? .startedAfterNow : .cachedWithin(.seconds(5)),
-                    timeout: Self.displayListingBudget)
-                shield = Self.privacyHidden(content, ids: shieldIDs)
-                Self.logStartupStep("shieldContent", since: shieldClock)
-            }
-            startTrace?.mark("filterReady", "excluded=\(shield.count)")
-            let filter = SCContentFilter(display: display, excludingWindows: shield)
+            startTrace?.mark("filterReady")
+            let filter = SCContentFilter(display: display, excludingWindows: [])
             // Window view: this display stream only carries Mac audio and keeps
             // the capture lifecycle; video comes from the window compositor.
             let config = plan.capture.configuration
@@ -3508,32 +3518,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         if let text { await status(text) }
         // Window mode: the new stream starts with the whole display's sound; narrow it again.
         _ = try? await onQueue { sender in sender.applyWindowAudio(nil) }
-    }
-
-    /// What devices never see: the Privacy Shield's own windows (listed even before they appear)
-    /// and, while it asks for the login password, macOS's prompt.
-    private static func privacyHidden(_ content: SCShareableContent, ids: Set<CGWindowID>) -> [SCWindow] {
-        let unlocking = PrivacyShieldWindows.isUnlocking
-        return content.windows.filter {
-            ids.contains($0.windowID) || (unlocking && PrivacyShieldPolicy.unlockPromptBundleIDs.contains($0.owningApplication?.bundleIdentifier ?? ""))
-        }
-    }
-
-    /// The Privacy Shield's windows changed: the Mac's screen capture leaves them out again.
-    /// `done` runs once the capture no longer includes them (the cover waits for it before it shows).
-    func privacyShieldChanged(done: (@Sendable () -> Void)? = nil) {
-        queue.async { [self] in
-            guard mode != .window, let stream = captureOwnership.liveStream else { done?(); return }
-            let displayID = captureDisplayID
-            let box = WindowAudioStreamBox(stream: stream)
-            Task {
-                defer { done?() }
-                guard let content = try? await ShareableContent.content(.startedAfterNow),
-                      let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
-                let filter = SCContentFilter(display: display, excludingWindows: Self.privacyHidden(content, ids: Set(PrivacyShieldWindows.current)))
-                do { try await box.stream.updateContentFilter(filter) } catch { Log.info("privacy shield: capture filter update failed \((error as NSError).code)") }
-            }
-        }
     }
 
     /// `queue` only. Window mode: this receiver hears only the apps its panes show (nothing
@@ -3887,6 +3871,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         activeUSBBridge?.cancel()
         activeUSBBridge = nil
         activeUSBBridgeTLS = nil
+        cancelRelayDial()
         videoEncoder.invalidate()
         cancelDropReplayTimer()
         cancelHeldFrame()
@@ -4029,8 +4014,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func usesTrackpadPoints(_ message: [String: Any]) -> Bool {
-        (lastHello?.protocolVersion ?? 0) >= WireProtocol.trackpadPointsWireVersion
-            && (message["trackpadPoints"] as? Bool) == true
+        lastHello != nil && (message["trackpadPoints"] as? Bool) == true
     }
 
     private func allowsDesktopTrackpad(_ message: [String: Any]) -> Bool {
@@ -4051,7 +4035,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             && receiverMayMovePointer()
             && WindowStreamingPolicy.isAllowed()
             && LoginSessionConsole.shared.isOnConsole
-            && !PrivacyShieldWindows.isUnlocking
     }
 
     /// Answers a `windowFrame` the Mac won't act on (`queue` only).
@@ -4307,7 +4290,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let selfBox = self.selfBox
         queue.async {
             guard let self = selfBox.currentOnQueue(), !self.stopped else { return }
-            let label = if case .usb = newTransport { "USB" } else { "WiFi" }
+            let label = switch newTransport {
+            case .usb: "USB"
+            case .relay: "Relay"
+            case .tcp: "WiFi"
+            }
             Log.info("switching \(self.endpointName) to \(label)")
             // A held hardware key (or drag/pen contact) must not survive the
             // old connection into the migrated one.
@@ -4331,6 +4318,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             self.activeUSBBridge?.cancel()
             self.activeUSBBridge = nil
             self.activeUSBBridgeTLS = nil
+            self.cancelRelayDial()
             // Clears the direct-link flag (the new transport re-classifies),
             // bumps the dial generation (a dial still in flight must not
             // adopt), cancels/clears the connection, and stops upgrade
@@ -4458,6 +4446,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             self.activeUSBBridge?.cancel()
             self.activeUSBBridge = nil
             self.activeUSBBridgeTLS = nil
+            self.cancelRelayDial()
             Log.info("reconnectPolicy: automaticRetry cancelled reason=disabled peer=\(self.endpointName)")
             self.reportGone("auto-reconnect disabled — ending session")
         }
@@ -5233,6 +5222,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     // boundary; it re-reads this queue-confined property once back on
     // `queue` instead. Only touched on `queue`.
     private var activeUSBBridgeTLS: TLSSessionConfig?
+    /// Connect from Anywhere: the relay stream this dial rides, its loopback
+    /// port (`RelayRouteRegistry`), and the wait for the device's request.
+    private var activeRelayBridge: RelayLoopbackBridge?
+    private var activeRelayPort: UInt16?
+    private var relayGrantWait: RelayGrantBroker.Wait?
+    private var relayEnrollInbound = RelayEnrollRateGate()
     /// The current QUIC dial's endpoint came from an unauthenticated `_meowdisp-q._udp`
     /// discovery hint: an identity mismatch there says the hint is wrong, not that the paired
     /// device's identity changed (transportQUICFailed).
@@ -5276,6 +5271,74 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case .usb(let udid, let tls):
             Log.info("connectDebug: dialStarted peer=\(endpointName) route=usb")
             connectUSB(udid: udid, tls: tls)
+        case .relay(let peerID, let tls):
+            dialingProtocol = .tcp
+            Log.info("connectDebug: dialStarted peer=\(endpointName) route=relay")
+            connectRelay(peerID: peerID, tls: tls)
+        }
+    }
+
+    /// Connect from Anywhere: waits for the device's authenticated request
+    /// (`RelayGrantBroker`), joins the one-time relay stream it opened, and
+    /// dials the same pinned TLS through it with `connectTCP`, exactly as
+    /// `connectUSB` does through its loopback bridge. The relay never sees
+    /// the inner TLS; a failure only ever leads to another secure attempt.
+    private func connectRelay(peerID: String, tls: TLSSessionConfig) {
+        let generation = transportController.bumpDialGeneration()
+        cancelRelayDial()
+        let selfBox = self.selfBox
+        let name = endpointName
+        let sink = statusSink
+        Task { @MainActor in sink.publishStatus("Waiting for \(name) to connect through the relay…") }
+        relayGrantWait = RelayGrantBroker.shared.take(peerID: peerID, timeout: RelayGrantBroker.waitTimeout,
+                                                      queue: queue) { grant in
+            guard let self = selfBox.currentOnQueue(), !self.stopped,
+                  generation == self.transportController.currentDialGeneration else { return }
+            self.relayGrantWait = nil
+            guard let grant else {
+                Log.info("relay: no request from \(name) yet — waiting again")
+                self.scheduleReconnect()
+                return
+            }
+            let bridge = RelayLoopbackBridge(grant: grant, mode: .dialer, queue: self.queue)
+            self.activeRelayBridge = bridge
+            bridge.onOuterPath = { _ in
+                selfBox.currentOnQueue()?.transportController.relayOuterPathChanged()
+            }
+            bridge.onClosed = { close in
+                // The inner TLS connection ends with it and takes the usual
+                // reconnect path; nothing is replayed.
+                Log.info("relay: stream to \(name) ended (\(close)) up=\(bridge.bytesUp) down=\(bridge.bytesDown)")
+            }
+            bridge.start { result in
+                guard let self = selfBox.currentOnQueue(), !self.stopped, self.activeRelayBridge === bridge,
+                      generation == self.transportController.currentDialGeneration else {
+                    bridge.cancel()
+                    return
+                }
+                switch result {
+                case .success(let port):
+                    RelayRouteRegistry.shared.register(port: port.rawValue, peerID: peerID, bridge: bridge)
+                    self.activeRelayPort = port.rawValue
+                    Log.info("relay: stream to \(name) open — dialing pinned TLS through it")
+                    self.connectTCP(.hostPort(host: "127.0.0.1", port: port), tls: tls)
+                case .failure(let failure):
+                    Log.info("relay: stream to \(name) failed: \(failure)")
+                    self.activeRelayBridge = nil
+                    self.scheduleReconnect()
+                }
+            }
+        }
+    }
+
+    private func cancelRelayDial() {
+        relayGrantWait?.cancel()
+        relayGrantWait = nil
+        activeRelayBridge?.cancel()
+        activeRelayBridge = nil
+        if let port = activeRelayPort {
+            RelayRouteRegistry.shared.unregister(port: port)
+            activeRelayPort = nil
         }
     }
 
@@ -5618,6 +5681,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         activeUSBBridge?.cancel()
         activeUSBBridge = nil
         activeUSBBridgeTLS = nil
+        cancelRelayDial()
         // Whatever this session rode is gone; deciding to redial means it is
         // an ordinary reconnecting session now (a stale direct-link flag
         // would let the first dial hiccup end the session via linkDied),
@@ -5881,7 +5945,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         return !stopped && usableSurface && transportController.isReady
             && sessionAuthorization.isAdmitted(generation: generation)
             && receiverMayMovePointer() && privacyGate.allowsContent
-            && LoginSessionConsole.shared.isOnConsole && !PrivacyShieldWindows.isUnlocking
+            && LoginSessionConsole.shared.isOnConsole
     }
 
     private func watchTrackpadLayout(on: Bool, inWindow: Bool) {
@@ -6042,6 +6106,17 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         let moved = lastPolledCursor.map { $0 != location } ?? true
         lastPolledCursor = location
         guard cursorCadence.poll(moved: moved, now: ProcessInfo.processInfo.systemUptime) != nil else { return }
+        rescheduleCursorTimers()
+    }
+
+    /// `queue` only. Nothing may be sent (the Mac is locked, or the session isn't ready, the
+    /// usual state with the lid closed): both polls drop to 4 Hz and 1 Hz until one may send.
+    private func slowCursorPollingWhileGated() {
+        guard cursorCadence.gated() != nil else { return }
+        rescheduleCursorTimers()
+    }
+
+    private func rescheduleCursorTimers() {
         let position = cursorCadence.positionInterval
         let sprite = cursorCadence.spriteInterval
         cursorTimer?.schedule(deadline: .now() + position, repeating: position)
@@ -6055,6 +6130,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         guard cursorEchoAllowed else {
             lastCursorSent = Self.cursorEchoUnsent
             lastCursorPane = nil
+            slowCursorPollingWhileGated()
             return
         }
         // Pointer position is screen content: admitted connections only.
@@ -6063,6 +6139,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             #if DEBUG
             logCursorTraceIfDue(reason: "gated: connectionReady=\(transportController.isReady) captureDisplayID=\(captureDisplayID)")
             #endif
+            slowCursorPollingWhileGated()
             return
         }
         paceCursorPolling(loc)
@@ -6359,14 +6436,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             return
         }
-        // While the Privacy Shield asks for the login password, nothing a device sends may change
-        // this Mac (PrivacyShieldPolicy.messagesAllowedWhileUnlocking).
-        if PrivacyShieldWindows.isUnlocking, !PrivacyShieldPolicy.handlesWhileUnlocking(type) {
-            Log.info("privacy shield: \(type) from a device dropped while the Mac asks for its password")
-            // Fill/Restore on Mac is answered (nothing is done), so the device can say why.
-            if type == WindowFrameWire.request { replyWindowFrame(obj, .privacyShield) }
-            return
-        }
         // Lock episodes (PROTOCOL.md 6.19): scroll, Pencil, gestures and window or menu actions
         // made while the device saw the Mac locked (tagged), or arriving while a lock screen view
         // is live, never act, whenever they arrive. Touch, pointer and keyboard check their tag
@@ -6381,6 +6450,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         switch type {
         case RemoteEndpointsWire.type:
             receiveRemoteEndpoints(payload)
+        case RelayEnrollWire.type:
+            receiveRelayEnroll(payload)
         case "ping":
             // Echo with our clock so the phone can estimate the offset
             // (NTP-style) and compute true end-to-end frame latency.
@@ -6426,7 +6497,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                     generation: generation, intendedPeerID: tls.peerID, claimedPeerID: info.id,
                     authenticatedSPKI: authenticatedSPKI,
                     currentPinnedSPKI: TrustStore.shared.pin(peerID: tls.peerID),
-                    receiverSupportsInvitations: info.protocolVersion >= WireProtocol.sessionInvitationWireVersion,
                     needsSenderApproval: needsSenderApproval)
                 switch outcome {
                 case .rejected(let verdict):
@@ -6459,11 +6529,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 disconnectedSince = nil
                 Log.info("sessionDebug: applicationReady generation=\(generation)")
                 // Authenticated capability (pinned identity just verified
-                // above): remember positive QUIC support for later sessions,
-                // judged against this hello's own `pv`.
+                // above): remember positive QUIC support for later sessions.
                 PeerQUICCapabilityStore.recordAuthenticatedHello(
-                    QUICPeerCapability(message: obj), peerID: tls.peerID,
-                    peerProtocolVersion: info.protocolVersion)
+                    QUICPeerCapability(message: obj), peerID: tls.peerID)
                 if case .tcp = transport, let established = transportController.activeNetworkProtocol {
                     if established == .quic { transportController.markQUICApplicationReady() }
                     protocolSelector.established(established, preference: networkPreference)
@@ -6563,17 +6631,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 } else {
                     sendStreamCodecState()
                 }
-                if info.protocolVersion >= WireProtocol.mirrorDisplayWireVersion {
-                    sendMirrorDisplayState()
-                }
-                if info.protocolVersion >= WireProtocol.videoControlWireVersion {
-                    applyVideoEnabled(desiredVideoEnabled)
-                } else {
-                    applyVideoEnabled(true)
-                }
-                // Audio has no legacy fallback (like keyboard, unlike
-                // pointer/pencil): below `audioWireVersion` it just stays
-                // off, and the receiver never sends `audioRequest` to ask.
+                sendMirrorDisplayState()
+                applyVideoEnabled(desiredVideoEnabled)
                 sendAudioState()
                 if info.protocolVersion < WireProtocol.minSupportedPeer {
                     Log.info("receiver protocol \(info.protocolVersion) below supported \(WireProtocol.minSupportedPeer) — requesting update")
@@ -6865,6 +6924,48 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             guard receiverInputIsAllowed() else { reply(.control); return }
             Log.info("lock mac: requested by the device")
             DispatchQueue.main.async { MacScreenLock.lock(done: reply) }
+        case SleepMacWire.request:
+            // Admitted sessions only (gate above). The owner's opt-in, control, the console
+            // session, no sleep-disabled conflict and no transfer, all checked here; the answer
+            // goes out before the sleep request, which is never retried.
+            guard sessionAuthorization.isAdmitted else { return }
+            let req = obj["req"] as? Int
+            let selfBox = self.selfBox, queue = self.queue
+            let generation = activeConnectionGeneration
+            let reply: @Sendable (SleepMacResult) -> Void = { result in
+                queue.async {
+                    var m: [String: Any] = ["type": SleepMacWire.result, "result": result.rawValue]
+                    if let req { m["req"] = req }
+                    selfBox.currentOnQueue()?.sendJSONObject(m)
+                }
+            }
+            let control = receiverInputIsAllowed()
+            let browser = fileBrowser
+            DispatchQueue.global(qos: .userInitiated).async {
+                let decision = SleepMacPolicy.decide(.init(
+                    admitted: true, ownerAllows: SleepMacPolicy.ownerAllows(), controlAllowed: control,
+                    onConsole: LoginSessionConsole.shared.isOnConsole,
+                    sleepDisabled: PmsetSleepDisabledReader().readSleepDisabled() ?? false,
+                    transfersActive: browser?.hasActiveTransfers() ?? false))
+                guard let decision else { return }
+                Log.info("sleep mac: requested by the device, \(decision.rawValue)")
+                reply(decision)
+                guard decision == .accepted else { return }
+                queue.asyncAfter(deadline: .now() + SleepMacPolicy.acknowledgeLead) {
+                    // Control asked again right before: a revoke in between wins.
+                    guard let sender = selfBox.currentOnQueue(), sender.sessionAuthorization.isAdmitted(generation: generation),
+                          sender.receiverInputIsAllowed(), SleepMacPolicy.ownerAllows() else {
+                        reply(.control)
+                        return
+                    }
+                    DispatchQueue.main.async {
+                        if !MacSystemSleep.sleepNow() {
+                            Log.info("sleep mac: macOS refused")
+                            reply(.failed)
+                        }
+                    }
+                }
+            }
         case WireMessage.displayArrangeRequest, WireMessage.displayArrangeKeep, WireMessage.displayArrangeRevert:
             // Display arrangement (PROTOCOL.md 6.10). Admitted sessions only (gate above). A request
             // needs the advertised feature and control (`receiverInputIsAllowed()`, asked again
@@ -6903,13 +7004,17 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case "skydive", "skydiveMic":
             // Skydive Remote (Mac/SkydiveHost.swift): admitted sessions only (gate above). Phone
             // microphone frames are dropped while the Mac is locked; control (end availability,
-            // restore the panel, status) is not. Main-queue FIFO keeps frames in arrival order.
+            // restore the panel, status) is not. Main-queue FIFO keeps messages in arrival order.
+            // A frame of a press that is already playing goes to the player from here, so its
+            // audio doesn't wait behind the main thread; the main actor still counts it, and
+            // the jitter buffer puts frames back in sequence order.
             if type == "skydiveMic", !privacyGate.allowsContent { return }
+            let played = type == "skydiveMic" && skydiveMicFastPath?(obj) == true
             let box = WorkspaceMessageBox(value: obj)
             let generation = activeConnectionGeneration
             let selfBox = self.selfBox
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { selfBox.resolve()?.onSkydiveMessage?(generation, box.value) }
+                MainActor.assumeIsolated { selfBox.resolve()?.onSkydiveMessage?(generation, box.value, played) }
             }
         case ClipboardWire.type:
             // Admitted sessions only (gate above); every mode. The hub on the main actor decides.
@@ -6967,8 +7072,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
             }
         case WireMessage.displayModeRequest:
-            guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.displayModeWireVersion,
+            guard lastHello != nil,
                   let rawMode = obj["mode"] as? String,
                   let requestedMode = ReceiverDisplayMode(rawValue: rawMode) else { return }
             guard desiredVideoEnabled || requestedMode == .mirror else {
@@ -6999,8 +7103,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case WireMessage.allowInputRequest:
             // Reached only for an admitted connection (see the gate above):
             // a session still being negotiated has nothing to control.
-            guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.allowInputWireVersion,
+            guard lastHello != nil,
                   let requested = obj["allowed"] as? Bool else { return }
             if requested {
                 if sessionAuthorization.hasInputGrant {
@@ -7043,7 +7146,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             watchTrackpadLayout(on: on, inWindow: obj[WorkspaceTrackpadWire.inputKey] as? Bool == true)
         case WireMessage.videoRequest:
             guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.videoControlWireVersion,
                   let requested = obj["enabled"] as? Bool else { return }
             let resumeWindow = requested && info.supportsWindowWorkspace && WindowStreamingPolicy.isAllowed()
                 && obj[WorkspaceTrackpadWire.resumeWindowKey] as? Bool == true
@@ -7060,8 +7162,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
             }
         case WireMessage.streamingProfileRequest:
-            guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.streamingProfileRequestWireVersion,
+            guard lastHello != nil,
                   let raw = obj["profile"] as? String,
                   let profile = StreamingProfile(rawValue: raw) else { return }
             let custom = (obj["customFrameRate"] as? String).flatMap(CustomFrameRateSelection.init(rawValue:))
@@ -7071,8 +7172,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.onStreamingProfileRequest?(profile, custom)
             }
         case WireMessage.streamingPriorityRequest:
-            guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.streamingPriorityWireVersion,
+            guard lastHello != nil,
                   let raw = obj["priority"] as? String,
                   let priority = StreamingPriority(rawValue: raw) else { return }
             let streamingPrioritySelfBox = self.selfBox
@@ -7083,8 +7183,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case WireMessage.mirrorDisplayRequest:
             // Like every controller-handled request, reached only for an
             // admitted connection (see the gate at the top of `handleControl`).
-            guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.mirrorDisplayWireVersion else { return }
+            guard lastHello != nil else { return }
             let requestedUUID = obj["selectedUUID"] as? String
             let mirrorDisplaySelfBox = self.selfBox
             Task { @MainActor in
@@ -7094,7 +7193,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case WireMessage.extendShapeRequest:
             // Same gate as `mirrorDisplayRequest` above: admitted only.
             guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.extendShapeWireVersion,
                   var preference = ExtendDisplayShapePreference(message: obj) else { return }
             // A receiver that predates Desktop Size omits the field; its
             // shape request must not reset the size chosen on the Mac.
@@ -7105,7 +7203,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         case WireMessage.maxFPSRequest:
             // Same gate as `extendShapeRequest` above: admitted only.
             guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.maxFPSWireVersion,
                   let preference = ReceiverMaxFPSPreference(message: obj) else { return }
             applyMaxFPS(preference, info: info)
         case WireMessage.promoteInteractiveWake:
@@ -7117,26 +7214,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             // Per-receiver, unlike Video/Allow Input: no Mac-wide policy to
             // check, so this applies directly rather than bouncing through
             // an app-level callback (SESSION BEHAVIOR — Audio On/Off).
-            guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.audioWireVersion,
+            guard lastHello != nil,
                   let requested = obj["enabled"] as? Bool else { return }
             applyAudioEnabled(requested)
-        case WireMessage.nativeAppGesture:
-            guard let info = lastHello,
-                  info.protocolVersion >= WireProtocol.nativeAppGestureWireVersion,
-                  receiverInputIsAllowed(),
-                  let update = NativeAppGestureUpdate(message: obj),
-                  nativeAppGestureState.accept(update) else { return }
-            // CGEvent can post mouse/keyboard/scroll/tablet events, while
-            // AppKit exposes magnification/rotation only as read-only fields
-            // on received NSEvents. There is no public cross-process event
-            // constructor carrying these payloads/phases. Keep the complete
-            // wire lifecycle for a future supported backend, but never fall
-            // back to keyboard shortcuts or undocumented event fields.
-            if !loggedNativeGestureLimitation {
-                loggedNativeGestureLimitation = true
-                Log.info("native app magnify/rotate unavailable: macOS has no public cross-process injection API")
-            }
         case "gesture":
             guard let name = obj["name"] as? String,
                   let gesture = ReceiverGesture(rawValue: name),
@@ -7244,11 +7324,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// connection before anything is admitted again.
     private func sendSessionInviteIfSupported(_ info: PhoneInfo) {
         let authorization = sessionAuthorization.snapshot
-        // Publish at once (e.g. `.admitted` for a pre-pv 21 receiver), not
-        // only when startup reaches its gate.
+        // Publish at once, not only when startup reaches its gate.
         defer { evaluateSessionAdmission() }
-        guard info.protocolVersion >= WireProtocol.sessionInvitationWireVersion,
-              let gate = authorization.gate else { return }
+        guard let gate = authorization.gate else { return }
         if authorization.everAdmitted { sessionInvitation.intent = .automatic }
         var invitation = sessionInvitation
         invitation.mode = mode.receiverMode
@@ -7284,14 +7362,18 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     /// gap held back, on this connection only.
     private func connectionAdmitted(generation: UInt64, first: Bool) {
         Log.info("sessionInvite: admitted generation=\(generation) first=\(first)")
+        admittedAt = Date()
         let skydiveBox = self.selfBox
         Task { @MainActor in skydiveBox.resolve()?.onSkydiveAdmitted?(generation) }
+        if (lastHello?.relay ?? 0) >= RelayEnrollWire.version {
+            Task { @MainActor in skydiveBox.resolve()?.onRelayAdmitted?() }
+        }
         // Only what this admission's own invitation declared: an invitation re-sent after the
         // first admission is always automatic (`sendSessionInviteIfSupported`).
         admittedSessionIntent = AdmittedSessionIntent(
             generation: generation, intent: StartWakePolicy.recordedIntent(invitation: sessionInvitation.intent, first: first))
         syncWorkspaceSuspension()
-        if let info = lastHello, info.protocolVersion >= WireProtocol.mirrorDisplayWireVersion {
+        if lastHello != nil {
             sendMirrorDisplayState()
         }
         // Every admission, once: a new session to a Mac whose displays already sleep (Extend has
@@ -7348,6 +7430,27 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
               let pin = TrustStore.shared.pin(peerID: peerID) else { return }
         AutomaticRemoteEndpointStore(role: .sender).record(report, forPeerID: peerID, pin: pin, device: lastHello?.device)
         Log.info("remoteEndpoints: receiver reported \(report.ips.count) address(es), \(report.names.count) name(s)")
+    }
+
+    /// On `queue`, admitted connections only (`SenderControlAuthority`): Connect from
+    /// Anywhere set-up from the device (PROTOCOL.md 6.21).
+    private func receiveRelayEnroll(_ payload: Data) {
+        guard (lastHello?.relay ?? 0) >= RelayEnrollWire.version,
+              let message = RelayEnrollWire.decode(frame: payload),
+              relayEnrollInbound.admit(now: ProcessInfo.processInfo.systemUptime) else { return }
+        let box = selfBox
+        Task { @MainActor in box.resolve()?.onRelayEnroll?(message) }
+    }
+
+    /// Connect from Anywhere: a message to the device, on an admitted connection to a
+    /// device that takes it. Dropped otherwise (the next admission sends the status again).
+    func sendRelayEnroll(_ message: RelayEnrollWire.Message) {
+        let selfBox = self.selfBox
+        queue.async {
+            guard let self = selfBox.currentOnQueue(), !self.stopped, self.sessionAuthorization.isAdmitted,
+                  (self.lastHello?.relay ?? 0) >= RelayEnrollWire.version else { return }
+            self.sendJSONObject(RelayEnrollWire.message(message))
+        }
     }
 
     /// On `queue`: capture that could not start while the connection was
@@ -7637,14 +7740,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         sendStreamCodecState()
     }
 
-    /// PROTOCOL.md 6.9 / `WireProtocol.hevcCodecWireVersion`. Meaningful
-    /// regardless of mode, same pattern as `sendExtendShapeState`/
-    /// `sendMaxFPSState` — an old receiver simply ignores it and correctly
-    /// assumes H.264, the only codec it can ever be sent. Gated on `codecs`
-    /// having been sent at all (the capability signal — see `PhoneInfo.
-    /// codecs`' doc comment), NOT on overall `pv`: a receiver that
-    /// advertises a `pv` below `hevcCodecWireVersion` still fully implements
-    /// this message when it sends `codecs` at all.
+    /// PROTOCOL.md 6.9. Meaningful regardless of mode, same pattern as
+    /// `sendExtendShapeState`/`sendMaxFPSState`. Gated on `codecs` having
+    /// been sent at all (the capability signal — see `PhoneInfo.codecs`'
+    /// doc comment), NOT on `pv`.
     private func sendStreamCodecState() {
         guard let info = lastHello, CodecCapabilityProbe.shouldConfirmCodecOnHello(codecs: info.codecs) else { return }
         sendJSONObject(StreamCodecStateUpdate(codec: activeCodec, reason: activeCodecReason).wireFields,
@@ -7669,13 +7768,6 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             if mode == .window {
                 lastCaptureAt = Date()   // the carrier is alive; frames come from the workspace
-                return
-            }
-            // While the Privacy Shield asks for the login password no new picture leaves this
-            // Mac (the prompt can be in a frame before the capture filter leaves it out):
-            // devices keep the last frame from before. Capture stays alive.
-            if PrivacyShieldWindows.isUnlocking {
-                lastCaptureAt = Date()
                 return
             }
             let generation = captureGenerationNow
@@ -7978,7 +8070,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
               transportController.isReady, videoEnabled, sessionAuthorization.isAdmitted else { return }
         switch held.source {
         case .display:
-            guard mode != .window, !PrivacyShieldWindows.isUnlocking else { return }
+            guard mode != .window else { return }
         case .workspace:
             guard mode == .window, workspaceEngine != nil, captureOwnership.liveStream != nil,
                   captureStateSnapshot().phase == .running else { return }
@@ -8468,11 +8560,12 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
     private func sendWelcome() {
         var welcome: [String: Any] = ["type": WireMessage.welcome, "pv": WireProtocol.version,
                                       "min": WireProtocol.minSupportedPeer]
-        // The device shows whether this Mac's screens are covered while it's connected.
-        welcome["privacyShield"] = PrivacyShieldPolicy.isOn(remote: isRemoteSession)
         // Paired devices show who uses this Mac (welcome only goes over the authenticated session).
         if let user = PairedMacUserName.outgoing() { welcome["user"] = user }
-        if let welcomed = onWelcomed { Task { @MainActor in welcomed() } }
+        // Connect from Anywhere can be set up from this device (PROTOCOL.md 6.21).
+        if RelayConfiguration.configuredEndpoint() != nil {
+            welcome[RelayEnrollWire.welcomeField] = RelayEnrollWire.version
+        }
         welcome.merge(QUICPeerCapability.advertisedFields(quicAvailable: QUICRuntimeAvailability.isAvailable)) { $1 }
         let windowStreaming = WindowStreamingPolicy.isAllowed()
         welcome["features"] = Self.welcomeFeatures(windowStreamingAllowed: windowStreaming)
@@ -8513,6 +8606,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         features.append(TrackpadLayoutWire.welcomeFeature)
         features.append(WireMessage.scrollAtCursor)
         features.append(WireMessage.preserveCaptureMode)
+        // New in v0.3, after everything an older receiver reads.
+        features.append(SleepMacWire.welcomeFeature)
         return features
     }
 
@@ -8648,12 +8743,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    /// Ask the receiver to update (built via JSONSerialization because the
-    /// message text is user-facing prose). Dormant while minSupportedPeer is
-    /// 1, but the copy must fit the platform the day a floor is raised: a
-    /// Mac receiver updates via Sparkle or the GitHub repo and an Android
-    /// receiver from Google Play, neither from the App Store
-    /// (`ReceiverUpdatePlatform`).
+    /// Ask a receiver below `WireProtocol.minSupportedPeer` to update (built
+    /// via JSONSerialization because the message text is user-facing prose).
+    /// The copy fits the platform: a Mac receiver updates via Sparkle or the
+    /// GitHub repo and an Android receiver from Google Play, neither from the
+    /// App Store (`ReceiverUpdatePlatform`).
     private func sendUpdateRequired(kind: String) {
         let dict = ReceiverUpdatePlatform.updateRequiredMessage(receiverKind: kind)
         if let data = try? JSONSerialization.data(withJSONObject: dict),
@@ -9618,7 +9712,6 @@ extension MacSender {
             let outcome = sender.sessionAuthorization.acceptHello(
                 generation: generation, intendedPeerID: sender.transport.tls.peerID, claimedPeerID: info.id,
                 authenticatedSPKI: pinnedSPKI, currentPinnedSPKI: pinnedSPKI,
-                receiverSupportsInvitations: info.protocolVersion >= WireProtocol.sessionInvitationWireVersion,
                 needsSenderApproval: false)
             if case .rejected = outcome { throw InputHarnessError.helloRejected }
             _ = sender.authenticatedSession.markApplicationReady(generation: generation)
@@ -9664,7 +9757,6 @@ extension MacSender {
             let outcome = sender.sessionAuthorization.acceptHello(
                 generation: generation, intendedPeerID: sender.transport.tls.peerID, claimedPeerID: info.id,
                 authenticatedSPKI: pinnedSPKI, currentPinnedSPKI: pinnedSPKI,
-                receiverSupportsInvitations: info.protocolVersion >= WireProtocol.sessionInvitationWireVersion,
                 needsSenderApproval: false)
             if case .rejected = outcome { throw InputHarnessError.helloRejected }
             _ = sender.authenticatedSession.markApplicationReady(generation: generation)

@@ -119,13 +119,15 @@ final class ReceiverPictureInPictureTests: XCTestCase {
         XCTAssertFalse(lifecycle.sceneDidActivate())
     }
 
-    func testDeviceLockStillSleepsEvenWithPictureInPictureUp() {
+    func testLockingWithAWindowUpKeepsTheSessionInsteadOfSleeping() {
         var lifecycle = ReceiverPictureInPictureLifecycle()
         _ = lifecycle.pictureInPictureWillStart()
         lifecycle.pictureInPictureDidStart()
-        XCTAssertEqual(lifecycle.sceneDidBackground(deviceLocked: true), .sleep)
-        // The sleep already handled this background stint.
+        XCTAssertEqual(lifecycle.sceneDidBackground(deviceLocked: true), .holdLocked)
+        XCTAssertTrue(lifecycle.holdsLockedSession)
+        // The held lock already handles this background stint: no second linger.
         XCTAssertFalse(lifecycle.pictureInPictureDidEnd())
+        XCTAssertTrue(lifecycle.holdsLockedSession)
     }
 
     func testManualWindowKeepsTheStreamLiveThenLingersWhenClosedInTheBackground() {
@@ -162,13 +164,158 @@ final class ReceiverPictureInPictureTests: XCTestCase {
         XCTAssertFalse(lifecycle.pictureInPictureDidEnd())
     }
 
-    func testLockWhileTheWindowShowsInTheBackgroundReplacesTheDeferredLinger() {
+    // MARK: - Locking during Picture in Picture
+
+    private let t0 = Date(timeIntervalSinceReferenceDate: 1_000_000)
+
+    /// Streaming, then Picture in Picture over another app.
+    private func windowUpInTheBackground() -> ReceiverPictureInPictureLifecycle {
         var lifecycle = ReceiverPictureInPictureLifecycle()
         _ = lifecycle.pictureInPictureWillStart()
         lifecycle.pictureInPictureDidStart()
-        XCTAssertEqual(lifecycle.sceneDidBackground(deviceLocked: false), .keepLive)
-        lifecycle.deviceWillLock()
-        XCTAssertFalse(lifecycle.pictureInPictureDidEnd())
+        XCTAssertEqual(lifecycle.sceneDidBackground(deviceLocked: false, now: t0), .keepLive)
+        return lifecycle
+    }
+
+    func testLockThenWindowStopKeepsTheSession() {
+        var lifecycle = windowUpInTheBackground()
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1), .holdLocked)
+        XCTAssertEqual(lifecycle.presence, .lockedInPictureInPicture)
+        // AVKit stops the window after the lock: nothing more to apply.
+        lifecycle.pictureInPictureWillStop()
+        XCTAssertFalse(lifecycle.pictureInPictureDidEnd(now: t0 + 1.2))
+        XCTAssertTrue(lifecycle.holdsLockedSession)
+    }
+
+    func testWindowStopThenLockStillKeepsTheSession() {
+        var lifecycle = windowUpInTheBackground()
+        // AVKit stops the window first: the usual linger applies...
+        lifecycle.pictureInPictureWillStop()
+        XCTAssertTrue(lifecycle.pictureInPictureDidEnd(now: t0 + 1))
+        XCTAssertEqual(lifecycle.presence, .lingering)
+        // ...and the lock that follows still counts as a Picture in Picture lock.
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1.5), .holdLocked)
+        XCTAssertTrue(lifecycle.holdsLockedSession)
+    }
+
+    func testRepeatedLockCallbacksKeepHoldingTheSession() {
+        var lifecycle = windowUpInTheBackground()
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1), .holdLocked)
+        lifecycle.pictureInPictureWillStop()
+        _ = lifecycle.pictureInPictureDidEnd(now: t0 + 2)
+        // A late lock or background signal never turns the held lock into a sleep.
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 60), .holdLocked)
+        XCTAssertEqual(lifecycle.sceneDidBackground(deviceLocked: true, now: t0 + 60), .holdLocked)
+    }
+
+    func testLockFromTheForegroundWithAWindowUpKeepsTheSessionInEitherOrder() {
+        // Lock notification first, then the scene backgrounds (protected data still readable).
+        var lockFirst = ReceiverPictureInPictureLifecycle()
+        _ = lockFirst.pictureInPictureWillStart()
+        lockFirst.pictureInPictureDidStart()
+        XCTAssertEqual(lockFirst.deviceWillLock(now: t0), .holdLocked)
+        XCTAssertEqual(lockFirst.sceneDidBackground(deviceLocked: false, now: t0), .holdLocked)
+
+        // The scene backgrounds already locked, then the lock notification.
+        var backgroundFirst = ReceiverPictureInPictureLifecycle()
+        _ = backgroundFirst.pictureInPictureWillStart()
+        backgroundFirst.pictureInPictureDidStart()
+        XCTAssertEqual(backgroundFirst.sceneDidBackground(deviceLocked: true, now: t0), .holdLocked)
+        XCTAssertEqual(backgroundFirst.deviceWillLock(now: t0), .holdLocked)
+    }
+
+    func testAWindowStoppingAsTheLockArrivesStillCounts() {
+        var lifecycle = windowUpInTheBackground()
+        lifecycle.pictureInPictureWillStop()   // engaged until it has ended
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1), .holdLocked)
+    }
+
+    func testNormalLockInTheForegroundStillSleeps() {
+        var lifecycle = ReceiverPictureInPictureLifecycle()
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0), .sleep)
+        XCTAssertEqual(lifecycle.presence, .foreground, "the scene's background follows")
+        XCTAssertEqual(lifecycle.sceneDidBackground(deviceLocked: true, now: t0), .sleep)
+        XCTAssertEqual(lifecycle.presence, .asleep)
+        XCTAssertFalse(lifecycle.holdsLockedSession)
+    }
+
+    func testNormalLockAfterAPlainAppSwitchStillSleeps() {
+        var lifecycle = ReceiverPictureInPictureLifecycle()
+        XCTAssertEqual(lifecycle.sceneDidBackground(deviceLocked: false, now: t0), .linger)
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1), .sleep)
+        XCTAssertEqual(lifecycle.presence, .asleep)
+        XCTAssertFalse(lifecycle.pictureInPictureDidEnd(), "the sleep replaces the linger")
+    }
+
+    func testLockLongAfterTheWindowWasClosedSleepsAsWithoutPictureInPicture() {
+        var lifecycle = windowUpInTheBackground()
+        lifecycle.pictureInPictureWillStop()
+        XCTAssertTrue(lifecycle.pictureInPictureDidEnd(now: t0 + 1))
+        let later = t0 + 1 + ReceiverPictureInPictureLifecycle.lockGrace + 0.5
+        XCTAssertEqual(lifecycle.deviceWillLock(now: later), .sleep)
+        XCTAssertEqual(lifecycle.presence, .asleep)
+    }
+
+    func testAWindowClosedInAnEarlierBackgroundStintNeverCountsForALaterLock() {
+        var lifecycle = windowUpInTheBackground()
+        lifecycle.pictureInPictureWillStop()
+        _ = lifecycle.pictureInPictureDidEnd(now: t0 + 1)
+        _ = lifecycle.sceneDidActivate()
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 2), .sleep)
+    }
+
+    func testUnlockingIntoAnotherAppShowsASurvivingWindowAgain() {
+        var lifecycle = windowUpInTheBackground()
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1), .holdLocked)
+        XCTAssertEqual(lifecycle.deviceDidUnlock(appActive: false, appLocked: false), .resumeWindow)
+        XCTAssertEqual(lifecycle.presence, .live)
+        // Closing it there applies the usual linger.
+        lifecycle.pictureInPictureWillStop()
+        XCTAssertTrue(lifecycle.pictureInPictureDidEnd(now: t0 + 30))
+    }
+
+    func testUnlockingIntoAnotherAppAfterTheWindowClosedKeepsTheSessionHidden() {
+        var lifecycle = windowUpInTheBackground()
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1), .holdLocked)
+        lifecycle.pictureInPictureWillStop()
+        _ = lifecycle.pictureInPictureDidEnd(now: t0 + 1)
+        XCTAssertEqual(lifecycle.deviceDidUnlock(appActive: false, appLocked: false), .stayHidden)
+        XCTAssertEqual(lifecycle.presence, .lingering, "kept like an app switch, back with the app")
+        XCTAssertFalse(lifecycle.sceneDidActivate())
+        XCTAssertEqual(lifecycle.presence, .foreground)
+    }
+
+    func testAppLockClosesASurvivingWindowAtUnlockAndKeepsThePictureHidden() {
+        var lifecycle = windowUpInTheBackground()
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1), .holdLocked)
+        XCTAssertEqual(lifecycle.deviceDidUnlock(appActive: false, appLocked: true), .closeWindowForAppLock)
+        XCTAssertTrue(lifecycle.holdsLockedSession, "nothing shows until App Lock is unlocked in the app")
+        lifecycle.pictureInPictureWillStop()
+        XCTAssertFalse(lifecycle.pictureInPictureDidEnd(now: t0 + 2))
+        XCTAssertEqual(lifecycle.deviceDidUnlock(appActive: false, appLocked: true), .stayHidden)
+    }
+
+    func testUnlockingIntoTheAppLeavesTheReturnToActivation() {
+        var lifecycle = windowUpInTheBackground()
+        XCTAssertEqual(lifecycle.deviceWillLock(now: t0 + 1), .holdLocked)
+        XCTAssertEqual(lifecycle.deviceDidUnlock(appActive: true, appLocked: false), .none)
+        // Back in the app: the full receiver returns and the window closes.
+        XCTAssertTrue(lifecycle.sceneDidActivate())
+        XCTAssertFalse(lifecycle.holdsLockedSession)
+    }
+
+    func testUnlockWithoutAHeldLockChangesNothing() {
+        var lifecycle = ReceiverPictureInPictureLifecycle()
+        XCTAssertEqual(lifecycle.sceneDidBackground(deviceLocked: false, now: t0), .linger)
+        XCTAssertEqual(lifecycle.deviceDidUnlock(appActive: false, appLocked: false), .none)
+        XCTAssertEqual(lifecycle.presence, .lingering)
+    }
+
+    func testAHeldLockShowsPlaysAndRecoversNothingUntilTheReturn() {
+        let held = ReceiverLocalMediaPolicy.resolve(presence: .lockedInPictureInPicture, presentation: .session,
+                                                   pictureInPictureEngaged: true)
+        XCTAssertEqual(held, ReceiverLocalMediaPolicy(renderingPaused: true, audioSuspended: true, recoveryParked: true),
+                       "even with the window still engaged, nothing of the Mac shows or plays while locked")
     }
 
     func testReturningToTheAppStopsTheWindow() {

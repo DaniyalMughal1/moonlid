@@ -2,12 +2,14 @@
   <img src="docs/assets/icon.png" width="104" alt="Moonlid crescent">
 </p>
 <h1 align="center">Moonlid</h1>
-<p align="center"><strong>Control your Mac’s AI agent from your iPhone.</strong></p>
-<p align="center">Watch your desktop over Wi-Fi or USB. Talk to Skydive through your AirPods or take over with touch and the keyboard.</p>
+<p align="center"><strong>See and control your Mac from your iPhone.</strong></p>
+<p align="center">Use touch and the keyboard, or hold Talk to speak to Skydive through your AirPods.</p>
 <p align="center">
   <a href="#install-with-your-coding-agent">Install</a> ·
   <a href="#getting-started">Get started</a> ·
+  <a href="#away-from-wi-fi">Away from Wi-Fi</a> ·
   <a href="#voice">Voice</a> ·
+  <a href="#agent-alerts">Agent alerts</a> ·
   <a href="#closed-lid">Closed lid</a> ·
   <a href="docs/README.md">Docs</a> ·
   <a href="PRIVACY.md">Privacy</a>
@@ -15,7 +17,7 @@
 
 ## Install with your coding agent
 
-Moonlid is a source-only alpha. You’ll need a Mac (macOS 14+), an iPhone (iOS 16.4+), a USB cable, Xcode 27.1 or later, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and an Apple account signed in to Xcode.
+Moonlid is a source-only alpha. You’ll need a Mac with Apple silicon (macOS 14+), an iPhone (iOS 16.4+), a USB cable, Xcode 27.1 or later, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and an Apple account signed in to Xcode.
 
 Paste this into Claude Code, Codex, or your coding agent on the Mac.
 
@@ -56,15 +58,24 @@ A free Xcode Personal Team works. Its iPhone install lasts seven days: the iPhon
 
 1. Open Moonlid on both devices. **Getting Started** on the Mac's Overview lists only the steps left. Allow screen recording on the Mac and local network access on the iPhone.
    To pair, click **Pair New Device** on the Mac. On the iPhone, tap **Add Mac** and choose the name the Mac shows. The Mac offers pairing for two minutes, under a random name that's all others on the Wi-Fi can see. Confirm only if the codes match on both screens. A cable works too: plug the iPhone in and check the codes.
-2. Choose **Mirror** to see your Mac desktop. To interact, grant Moonlid Accessibility access on the Mac, allow input for this phone, then tap **Control** on the iPhone.
-3. Open the agent tray. **Manual Desktop** gives you direct control. Choose **Skydive** if you have it enabled in ChatGPT on your Mac. With [Freefall](docs/guides/SKYDIVE_SETUP.md#agents) and Ollama, a local model previews actions without executing them.
+2. Choose **Mirror** to see your Mac desktop. To interact, grant Moonlid Accessibility access on the Mac, allow input for this phone, then tap **Request Control** on the iPhone.
+3. Open the agent tray. **Manual desktop** gives you direct control. Choose **Skydive** if it's set up in ChatGPT on your Mac.
+
+## Away from Wi-Fi
+
+If both devices are on a private network such as Tailscale, add the Mac's address as described in [Remote Access](docs/guides/SETUP.md#remote-access--tailscale-setup). Otherwise, run your own relay and [point your Mac build at it](Relay/README.md#point-a-build-at-a-relay); this project doesn't host one. Then, while the iPhone is connected to your paired Mac, turn on **Connect from Anywhere** on the iPhone and choose **Allow** on the Mac. Leave Moonlid running and keep the Mac awake.
 
 ## Voice
 
-For Skydive, connect your AirPods to the iPhone. Install [BlackHole 2ch](https://existential.audio/blackhole/) on your Mac and select it as the microphone for Skydive.
+For Skydive, connect your AirPods to the iPhone. Install [BlackHole 2ch](https://existential.audio/blackhole/) on your Mac.
 
-- **Mac** — In Moonlid → Settings → System → **Live Speech from iPhone**, choose BlackHole and play the test phrase. Once Skydive hears it, confirm and allow live speech from your phone.
+- **Mac** — In Moonlid → Settings → System → **Live Speech from iPhone**, choose BlackHole and play the test phrase. Once Skydive hears it, confirm and allow live speech from your phone. Turn on **Switch Mac input while talking**: your usual microphone comes back when you let go.
 - **iPhone** — In the tray settings, select your AirPods under **Microphone → Input**. Hold **Talk** to speak and release to mute. To interrupt a task, tap **Stop on Screen**, then tap Skydive’s **Stop** button.
+- **Dictate** — To review your words first, choose **Dictate** under **Voice** in the tray and run **Insert Check** once on the Mac. The Mac turns your speech into text, and **Insert into Skydive** types it into Skydive’s prompt. You send it on the Mac.
+
+## Agent alerts
+
+In Moonlid on the Mac, open **Settings → System**, turn on **Alert my iPhone when an agent needs me**, and choose **Preview and Enable Hooks…** for Claude Code. On the iPhone, tap the bell next to **Talk** (or open **Settings → General → Agent Alerts**) and choose when to be notified. While Moonlid on the iPhone is connected to the Mac, it plays a sound when Claude Code needs you or finishes, even with Skydive closed and the mic off. Alerts while Moonlid is closed need [push](Relay/README.md#agent-alert-push-optional), which takes a paid Apple Developer team and your own relay.
 
 ## Closed lid
 
@@ -82,7 +93,7 @@ scripts/install.sh --mac
 scripts/install.sh --iphone
 ```
 
-Your pairing and permissions carry over. Until the Mac is updated, an updated iPhone finds it only over the cable.
+Your pairing and permissions carry over. A Mac still on Moonlid 0.1 finds an updated iPhone only over the cable.
 
 ## Recovery
 
@@ -94,6 +105,6 @@ To uninstall, restore sleep first, run `scripts/install.sh --uninstall` on the M
 
 ## Credits and license
 
-Moonlid is an independent [GPL-3.0](LICENSE) fork of [MeowDisplay](https://github.com/raiseCatError/meowdisplay) v2.2.0, built on [OpenDisplay](https://github.com/peetzweg/opendisplay) by Philip Poloczek. We adapted the streaming and remote input code in December 2026 and added agent controls and voice routing. See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and changes.
+Moonlid is an independent [GPL-3.0](LICENSE) fork of [MeowDisplay](https://github.com/raiseCatError/meowdisplay) v2.2.0, built on [OpenDisplay](https://github.com/peetzweg/opendisplay) by Philip Poloczek. We adapted the streaming and remote input code in December 2026 and added agent controls, voice routing, agent alerts and an optional relay. See [third-party notices](THIRD_PARTY_NOTICES.md) for attribution and changes.
 
 Moonlid is independent of OpenAI and Apple and comes without warranty.

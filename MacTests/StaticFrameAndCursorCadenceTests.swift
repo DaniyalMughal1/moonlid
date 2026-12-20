@@ -81,4 +81,29 @@ final class StaticFrameAndCursorCadenceTests: XCTestCase {
         XCTAssertNil(cadence.poll(moved: false, now: 3.0), "only 1.1 s quiet")
         XCTAssertEqual(cadence.poll(moved: false, now: 3.9), .becameIdle)
     }
+
+    func testNothingToSendSlowsBothPollsRightDownOnce() {
+        var cadence = CursorPollCadence()
+        _ = cadence.poll(moved: true, now: 0)
+        XCTAssertEqual(cadence.gated(), .becameGated)
+        XCTAssertTrue(cadence.isGated)
+        XCTAssertEqual(cadence.positionInterval, 0.25)
+        XCTAssertEqual(cadence.spriteInterval, 1)
+        XCTAssertNil(cadence.gated(), "reported once, however long it stays locked")
+    }
+
+    func testAllowedAgainRestoresFullRateAtOnceEvenWithoutAMove() {
+        var cadence = CursorPollCadence()
+        _ = cadence.poll(moved: false, now: 0)
+        XCTAssertEqual(cadence.poll(moved: false, now: 3), .becameIdle)
+        _ = cadence.gated()
+        XCTAssertEqual(cadence.poll(moved: false, now: 600), .becameActive)
+        XCTAssertFalse(cadence.isGated)
+        XCTAssertFalse(cadence.isIdle)
+        XCTAssertEqual(cadence.positionInterval, 0.008)
+        XCTAssertEqual(cadence.spriteInterval, 0.033)
+        // And it goes idle again only after its own quiet spell.
+        XCTAssertNil(cadence.poll(moved: false, now: 601))
+        XCTAssertEqual(cadence.poll(moved: false, now: 602), .becameIdle)
+    }
 }

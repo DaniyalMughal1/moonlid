@@ -847,8 +847,6 @@ final class ReceiverVideoView: NSView {
         input.scrollWheel(event, geometry: geometry, in: self)
     }
 
-    override func magnify(with event: NSEvent) { input.magnify(event) }
-    override func rotate(with event: NSEvent) { input.rotate(event) }
 
     private func pointerMoved(_ event: NSEvent) {
         input.mouseMoved(event, geometry: geometry, in: self)

@@ -264,9 +264,7 @@ final class WindowTileCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unch
             health.lastStatus = status
             health.lastAnyAt = now
             if let frame {
-                // While the Privacy Shield asks for the login password panes keep their last
-                // picture (a Full Desktop pane could show the prompt); health still counts.
-                if !PrivacyShieldWindows.isUnlocking { latest = frame }
+                latest = frame
                 health.completeFrames += 1
                 health.lastCompleteAt = now
                 if health.firstCompleteAt == nil { health.firstCompleteAt = now }
@@ -534,8 +532,6 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
     /// panes say so and nothing restarts (no reconnect loop); they resume when it closes.
     private var missionControlOpen = false
     private var missionControlWatch: UUID?
-    /// The last Add to Current Stage: window, result, when (sent in the state for 8 s).
-    private var stageAdd: (window: CGWindowID, result: StageStripAccess.Result, at: TimeInterval)?
     private let inputLock = NSRecursiveLock()
     private var targeting = WorkspaceInputTargeting()
     /// The receiver moves the pointer itself (Trackpad mode: relative motion), so it is shown
@@ -1843,12 +1839,8 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
         // leave the Dock alone), so a device explains instead of offering it.
         msg["stageManagerControl"] = stageManager.wireControl
         if let failed = stageManagerFailedAt, ProcessInfo.processInfo.systemUptime - failed < 8 { msg["stageManagerControl"] = "failed" }
-        if StageStripAccess.isAvailable { msg["stageAddAvailable"] = true }
         // Receivers say video is paused and offer Exit Mission Control (control only).
         if missionControlOpen { msg["missionControl"] = "open" }
-        if let add = stageAdd, ProcessInfo.processInfo.systemUptime - add.at < 8 {
-            msg["stageAdd"] = ["window": Int(add.window), "result": add.result.rawValue]
-        }
         if let active = t.keyboardTarget?.tileID { msg["active"] = active }
         if !rejected.isEmpty { msg["rejected"] = rejected }
         // Held windows that closed on the Mac: the receiver takes them out of its layout.
@@ -1886,21 +1878,6 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async {
                 guard stillAllowed() else { return }
                 MissionControlMonitor.exit(stillAllowed: stillAllowed)
-            }
-        case "addToStage":
-            // Confirmed on the device by a person with control (the caller checks the grant):
-            // Stage Manager's own Add to Stage on the strip item holding exactly this window.
-            guard StageStripAccess.isAvailable else { return }
-            guard let id = (obj["window"] as? Int).flatMap({ UInt32(exactly: $0) }), let entry = catalog[id],
-                  (obj["gen"] as? Int).flatMap({ UInt64(exactly: $0) }) == entry.generation else { return }
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let result = StageStripAccess.addToStage(windowID: id)
-                self?.queue.async {
-                    guard let self else { return }
-                    self.stageAdd = (id, result, ProcessInfo.processInfo.systemUptime)
-                    self.refreshSoon()
-                    self.sendState(force: true)
-                }
             }
         case "activate":
             guard stillAllowed(), !missionControlOpen, !MissionControlMonitor.shared.isOpen,
@@ -2342,10 +2319,6 @@ final class WindowWorkspaceEngine: InputTargetMapper, @unchecked Sendable {
             }
         }
         return keyboardDecision == .deliver
-    }
-
-    func cursorCanvasPoint(forGlobal g: CGPoint) -> WorkspacePoint? {
-        inputLock.withLock { targeting.canvasPoint(forGlobal: g) }
     }
 
     /// The cursor the receiver draws: in Trackpad mode, while this receiver may move the

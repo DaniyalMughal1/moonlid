@@ -245,3 +245,74 @@ public final class DefaultInputSwitcher {
         return pending
     }
 }
+
+// MARK: Scoped input borrowing (live backend)
+
+extension CoreAudioDevices {
+    public static func isBuiltIn(_ id: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport) == noErr else { return false }
+        return transport == kAudioDeviceTransportTypeBuiltIn
+    }
+}
+
+/// Core Audio behind `InputBorrower`: reads and sets only
+/// `kAudioHardwarePropertyDefaultInputDevice` (never the output), and
+/// reports changes from a property listener registered before any write.
+@MainActor
+public final class CoreAudioInputBackend: DefaultInputBackend {
+    public var onDefaultInputChanged: (@MainActor () -> Void)?
+    private var listener: AudioObjectPropertyListenerBlock?
+    private var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
+                                                     mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+
+    public init() {
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in self?.onDefaultInputChanged?() }
+        }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, block) == noErr {
+            listener = block
+        }
+    }
+
+    isolated deinit {
+        if let listener {
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main, listener)
+        }
+    }
+
+    public func currentDefaultInputUID() -> String? { CoreAudioDevices.defaultInput()?.uid }
+
+    public func inputDevices() -> [InputDeviceInfo] {
+        CoreAudioDevices.all().filter { $0.inputChannels > 0 }
+            .map { InputDeviceInfo(uid: $0.uid, name: $0.name, isBuiltIn: CoreAudioDevices.isBuiltIn($0.id)) }
+    }
+
+    public func requestDefaultInput(uid: String) -> Bool {
+        guard let device = CoreAudioDevices.device(uid: uid), device.inputChannels > 0 else { return false }
+        return CoreAudioDevices.setDefaultInput(device.id) == noErr
+    }
+}
+
+/// Sub-second one-shot timers on the main queue (monotonic: verification deadlines).
+@MainActor
+public final class MainQueueDelays: ShortDelayScheduling {
+    public init() {}
+    public func after(_ seconds: TimeInterval, _ fire: @escaping @MainActor () -> Void) -> any AvailabilityTimerToken {
+        let token = MainQueueDelayToken()
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+            MainActor.assumeIsolated { if !token.cancelled { fire() } }
+        }
+        return token
+    }
+}
+
+@MainActor
+final class MainQueueDelayToken: AvailabilityTimerToken {
+    var cancelled = false
+    nonisolated func cancel() { MainActor.assumeIsolated { cancelled = true } }
+}

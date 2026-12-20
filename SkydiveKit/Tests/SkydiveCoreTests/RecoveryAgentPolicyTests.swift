@@ -9,12 +9,108 @@ struct RecoveryAgentPolicyTests {
     let boot = "boot-A"
     let mains = PowerSnapshot(onExternalPower: true, hasBattery: true, batteryPercent: 80, thermal: .nominal)
 
+    static let hostPath = "/Applications/Skydive Remote.app/Contents/MacOS/Skydive Remote"
+
     func beat(at: Date, pid: Int32 = 501, mode: AvailabilityRecord.Mode? = .untilStopped, deadline: Date? = nil,
-              policy: PowerPolicy = PowerPolicy(), sleepByHost: Bool = false, clean: Bool = false, boot: String? = nil) -> HostHeartbeat {
+              policy: PowerPolicy = PowerPolicy(), sleepByHost: Bool = false, clean: Bool = false, boot: String? = nil,
+              relaunch: Bool? = nil) -> HostHeartbeat {
         HostHeartbeat(pid: pid, bootSessionID: boot ?? self.boot, sessionID: UUID(), beatAt: at, cleanExit: clean,
-                      hostPath: "/Applications/Skydive Remote.app/Contents/MacOS/Skydive Remote",
+                      hostPath: Self.hostPath,
                       availability: HeartbeatAvailability(mode: mode, deadline: deadline, power: policy),
-                      sleepDisabledByHost: sleepByHost)
+                      sleepDisabledByHost: sleepByHost, relaunchAfterCrash: relaunch)
+    }
+
+    // MARK: Reading the sleep setting only when it matters
+
+    @Test func theSleepSettingIsReadOnlyWhenTheHostTurnedItOffAndMayBeGone() {
+        func needs(_ beat: HostHeartbeat?, at seconds: TimeInterval, alive: Bool = true) -> Bool {
+            RecoveryAgentPolicy.needsSleepReading(beat, now: t0.addingTimeInterval(seconds), currentBoot: boot, hostAlive: alive)
+        }
+        // Healthy: never, whether or not the host turned sleep off (this was a pmset run every 5 s).
+        #expect(!needs(beat(at: t0, sleepByHost: true), at: 4))
+        #expect(!needs(beat(at: t0), at: 4))
+        // No beat, a clean quit, or a host that never turned it off: never.
+        #expect(!needs(nil, at: 4))
+        #expect(!needs(beat(at: t0, sleepByHost: true, clean: true), at: 600, alive: false))
+        #expect(!needs(beat(at: t0), at: 600, alive: false))
+        // It turned sleep off and is gone, silent or from an earlier boot: read it.
+        #expect(needs(beat(at: t0, sleepByHost: true), at: 6, alive: false))
+        #expect(needs(beat(at: t0, sleepByHost: true), at: 600))
+        #expect(needs(beat(at: t0, sleepByHost: true, boot: "boot-B"), at: 4))
+    }
+
+    @Test func theSleepNoticeStillComesWhenTheSettingIsReadOnlyWhenNeeded() {
+        var policy = RecoveryAgentPolicy()
+        let last = beat(at: t0, sleepByHost: true)
+        func step(_ seconds: TimeInterval) -> [RecoveryAgentAction] {
+            let now = t0.addingTimeInterval(seconds)
+            let read = RecoveryAgentPolicy.needsSleepReading(last, now: now, currentBoot: boot, hostAlive: false)
+            return policy.check(RecoveryAgentObservation(beat: last, now: now, currentBoot: boot, hostProcessAlive: false,
+                                                         outstandingChanges: 0, power: mains, sleepDisabled: read ? true : nil))
+        }
+        #expect(!step(6).contains(.noticeSleepStillDisabled))
+        #expect(step(60).contains(.noticeSleepStillDisabled))
+        #expect(!step(120).contains(.noticeSleepStillDisabled), "once per crashed instance")
+    }
+
+    // MARK: Opening the app again after a crash
+
+    @Test func aCrashWithStartAtLoginOnIsReopenedOnceAfterItsChangesArePutBack() {
+        var policy = RecoveryAgentPolicy()
+        let last = beat(at: t0, relaunch: true)
+        #expect(policy.check(observe(last, at: t0.addingTimeInterval(6), alive: false, outstanding: 1)).isEmpty)
+        // Past the grace period: put back the changes, then open it again.
+        #expect(policy.check(observe(last, at: t0.addingTimeInterval(52), alive: false, outstanding: 1))
+                == [.recover, .relaunchHost(path: Self.hostPath)])
+        // Not again for the same crash, even if the relaunch didn't take.
+        #expect(policy.check(observe(last, at: t0.addingTimeInterval(120), alive: false, outstanding: 0)).isEmpty)
+        // It came back and crashed again: reopened again.
+        let second = beat(at: t0.addingTimeInterval(200), pid: 777, relaunch: true)
+        _ = policy.check(observe(second, at: t0.addingTimeInterval(201)))
+        _ = policy.check(observe(second, at: t0.addingTimeInterval(206), alive: false))
+        #expect(policy.check(observe(second, at: t0.addingTimeInterval(252), alive: false))
+                == [.relaunchHost(path: Self.hostPath)])
+    }
+
+    @Test func nothingIsReopenedWithoutStartAtLoginAfterAQuitOrWhileHung() {
+        // Start at Login off (or an older app that doesn't say).
+        for flag in [false, nil] as [Bool?] {
+            var policy = RecoveryAgentPolicy()
+            let last = beat(at: t0, relaunch: flag)
+            _ = policy.check(observe(last, at: t0.addingTimeInterval(6), alive: false))
+            #expect(policy.check(observe(last, at: t0.addingTimeInterval(60), alive: false)).isEmpty)
+        }
+        // A clean quit is the owner's choice.
+        var quit = RecoveryAgentPolicy()
+        let clean = beat(at: t0, mode: nil, clean: true, relaunch: true)
+        #expect(quit.check(observe(clean, at: t0.addingTimeInterval(600), alive: false)).isEmpty)
+        // Hung but still running: opening it again would only reach the hung copy.
+        var hung = RecoveryAgentPolicy()
+        let silent = beat(at: t0, relaunch: true)
+        _ = hung.check(observe(silent, at: t0.addingTimeInterval(35)))
+        #expect(!hung.check(observe(silent, at: t0.addingTimeInterval(81))).contains(.relaunchHost(path: Self.hostPath)))
+        // From an earlier boot: nothing (macOS opens it at login after the restart).
+        var stale = RecoveryAgentPolicy()
+        #expect(stale.check(observe(beat(at: t0, boot: "boot-OLD", relaunch: true), at: t0.addingTimeInterval(600), alive: false)).isEmpty)
+    }
+
+    @Test func aHostThatKeepsCrashingIsReopenedAtMostThreeTimesAnHour() {
+        var policy = RecoveryAgentPolicy()
+        var opened = 0
+        var now = t0
+        for pid in Int32(600)..<Int32(606) {
+            let b = beat(at: now, pid: pid, relaunch: true)
+            _ = policy.check(observe(b, at: now.addingTimeInterval(1)))
+            _ = policy.check(observe(b, at: now.addingTimeInterval(6), alive: false))
+            opened += policy.check(observe(b, at: now.addingTimeInterval(60), alive: false)).filter { $0 != .recover }.count
+            now.addTimeInterval(120)
+        }
+        #expect(opened == RecoveryAgentPolicy.relaunchLimit)
+        // An hour later it may be opened again.
+        let later = beat(at: t0.addingTimeInterval(4_000), pid: 700, relaunch: true)
+        _ = policy.check(observe(later, at: t0.addingTimeInterval(4_001)))
+        _ = policy.check(observe(later, at: t0.addingTimeInterval(4_006), alive: false))
+        #expect(policy.check(observe(later, at: t0.addingTimeInterval(4_060), alive: false)) == [.relaunchHost(path: Self.hostPath)])
     }
 
     func observe(_ beat: HostHeartbeat?, at now: Date, alive: Bool = true, outstanding: Int = 0,
@@ -115,6 +211,30 @@ struct RecoveryAgentPolicyTests {
         #expect(policy.check(at(40, hot)).isEmpty)
         #expect(policy.check(at(100, hot)) == [.requestRecheck(.safety(.criticalHeat))])
         #expect(policy.check(at(160, hot)) == [.terminateHost(pid: 501, .safety(.criticalHeat))])
+    }
+
+    @Test func aHostEndedForASafetyStopIsNotReopenedButOneEndedForAnOverdueHoldIs() {
+        let hot = PowerSnapshot(onExternalPower: true, hasBattery: true, batteryPercent: 80, thermal: .critical)
+        var safety = RecoveryAgentPolicy()
+        func hotAt(_ s: TimeInterval, alive: Bool = true) -> RecoveryAgentObservation {
+            observe(beat(at: t0.addingTimeInterval(min(s, 160) - 1), relaunch: true), at: t0.addingTimeInterval(s), alive: alive, power: hot)
+        }
+        _ = safety.check(hotAt(0))
+        _ = safety.check(hotAt(60))
+        #expect(safety.check(hotAt(120)) == [.terminateHost(pid: 501, .safety(.criticalHeat))])
+        _ = safety.check(hotAt(125, alive: false))
+        #expect(safety.check(hotAt(200, alive: false)).isEmpty) // reopening would resume the hold it ended
+
+        // An overdue timed hold doesn't resume on launch: reopening is safe.
+        var overdue = RecoveryAgentPolicy()
+        func timedAt(_ s: TimeInterval, alive: Bool = true) -> RecoveryAgentObservation {
+            observe(beat(at: t0.addingTimeInterval(min(s, 182) - 1), mode: .timed, deadline: t0, relaunch: true),
+                    at: t0.addingTimeInterval(s), alive: alive)
+        }
+        _ = overdue.check(timedAt(121))
+        #expect(overdue.check(timedAt(182)) == [.terminateHost(pid: 501, .deadlinePassed(t0))])
+        _ = overdue.check(timedAt(187, alive: false))
+        #expect(overdue.check(timedAt(240, alive: false)) == [.relaunchHost(path: Self.hostPath)])
     }
 
     @Test func batteryRulesFollowTheHostsPolicy() {

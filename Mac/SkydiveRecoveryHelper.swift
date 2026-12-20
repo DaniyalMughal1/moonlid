@@ -20,6 +20,8 @@ final class RecoveryHelperService: ObservableObject {
     @Published private(set) var agent: RecoveryAgentStatus?
     @Published private(set) var agentRunning = false
     @Published var problem: String?
+    /// After the owner switches it here.
+    var onSwitched: (() -> Void)?
 
     var plistName: String { "\(Bundle.main.bundleIdentifier ?? "SkydiveRemote").recovery.plist" }
     private var service: SMAppService { SMAppService.agent(plistName: plistName) }
@@ -35,6 +37,10 @@ final class RecoveryHelperService: ObservableObject {
     private var executablePath: String {
         Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/\(Self.executableName)").path
     }
+
+    /// Registered and allowed: macOS runs it. Reads the live state (it can be switched in
+    /// System Settings ▸ Login Items too).
+    var isOn: Bool { service.status == .enabled }
 
     func refresh() {
         status = service.status
@@ -59,6 +65,7 @@ final class RecoveryHelperService: ObservableObject {
         if status == .requiresApproval {
             problem = "Allow “\(Self.executableName)” in System Settings ▸ General ▸ Login Items."
         }
+        onSwitched?()
     }
 
     func turnOff() {
@@ -69,6 +76,7 @@ final class RecoveryHelperService: ObservableObject {
             problem = "macOS didn't remove the helper: \(error.localizedDescription)"
         }
         refresh()
+        onSwitched?()
     }
 
     func openLoginItems() {

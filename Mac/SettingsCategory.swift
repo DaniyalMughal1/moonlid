@@ -104,7 +104,7 @@ struct SettingsSearchIndex {
                 keywords = ["use this mac as a display", "receiver", "display role", "paired macs", "forget",
                             "receiver name", "audio", "a/v sync", "automatically allow"]
             case .system:
-                keywords = ["system", "preferences", "settings", "meowdisplay", "app", "permissions", "available", "users", "user switching", "sessions", "other people"]
+                keywords = ["system", "preferences", "settings", "meowdisplay", "app", "permissions", "available", "users", "user switching", "sessions", "other people", "agent alerts", "notifications", "claude code", "codex", "hooks"]
             #if DEBUG
             case .developer:
                 keywords = ["developer", "debug", "diagnostics", "route overrides", "routes", "wake"]
@@ -317,14 +317,6 @@ struct SettingsSearchIndex {
                 subtitle: String(localized: "System"),
                 keywords: ["auto-reconnect", "reconnect", "automatic connection"],
                 systemImage: "arrow.triangle.2.circlepath"
-            ),
-            SettingsSearchItem(
-                id: "system.updates",
-                title: String(localized: "Software Updates"),
-                category: .system,
-                subtitle: String(localized: "System"),
-                keywords: ["updates", "sparkle", "check for updates", "version", "software update"],
-                systemImage: "arrow.down.circle"
             )
         ])
 

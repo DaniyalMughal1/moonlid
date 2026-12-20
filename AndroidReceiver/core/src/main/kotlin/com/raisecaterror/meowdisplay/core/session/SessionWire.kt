@@ -153,9 +153,8 @@ object PairedMacUser {
 }
 
 sealed interface SenderMessage {
-    /** [privacyShield]: the Mac covers its own screens while this device is connected (null: an older Mac). */
     /** [user]: the full name of who uses the Mac (paired sessions only; null: hidden or an older Mac). */
-    data class Welcome(val pv: Int, val min: Int, val features: Set<String> = emptySet(), val privacyShield: Boolean? = null,
+    data class Welcome(val pv: Int, val min: Int, val features: Set<String> = emptySet(),
                        val user: String? = null) : SenderMessage
     data class UpdateRequired(val message: String?, val store: String?) : SenderMessage
     data class Pong(val t: Double, val mt: Double) : SenderMessage
@@ -222,7 +221,6 @@ sealed interface SenderMessage {
                     min = obj.int("min") ?: WireProtocol.ASSUMED_WHEN_ABSENT,
                     features = (obj["features"] as? kotlinx.serialization.json.JsonArray)?.take(16)
                         ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.take(32) }?.toSet() ?: emptySet(),
-                    privacyShield = (obj["privacyShield"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull(),
                     user = PairedMacUser.clean((obj["user"] as? JsonPrimitive)?.takeIf { it.isString }?.content),
                 )
                 "updateRequired" -> UpdateRequired(obj.string("message"), obj.string("store"))

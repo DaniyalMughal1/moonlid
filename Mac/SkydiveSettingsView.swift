@@ -117,7 +117,7 @@ struct SkydiveAvailabilityRows: View {
         case .brightnessAwaitingLidOpen, .brightnessRestoreFailed:
             Button("Restore Brightness") { host.restorePanel(reason: "requested on the Mac") }.controlSize(.small)
         case .defaultInputNotRestored:
-            Button("Restore Microphone") { host.restoreDefaultInput() }.controlSize(.small)
+            Button("Restore Mac Microphone Now") { host.restoreMacMicrophoneNow() }.controlSize(.small)
         case .recoveryError:
             Button("Dismiss") { host.dismissRecoveryErrors() }.controlSize(.small)
         case .holdNotReleased:
@@ -226,7 +226,7 @@ struct SkydiveBlackoutSection: View {
 
 struct SkydiveMicSection: View {
     @ObservedObject var host: SkydiveHost
-    @State private var confirmDefaultInput = false
+    @State private var normalMicUID = ""
 
     var body: some View {
         Section {
@@ -270,32 +270,71 @@ struct SkydiveMicSection: View {
                     if !peer.features.contains(.micStream) {
                         Text("This iPhone's app doesn't offer live speech yet.").font(.caption).foregroundStyle(.secondary)
                     }
+                    Toggle("Switch Mac input while talking", isOn: Binding(
+                        get: { host.borrowsInput(for: peer) },
+                        set: { host.setBorrowInput($0, deviceID: deviceID) }))
+                        .disabled(host.loopbackDevice == nil)
                 }
+            }
+            if host.peers.contains(where: { host.borrowsInput(for: $0) }) {
+                Text("Recommended for apps that use System Default, like Skydive. Only while you hold Talk (or until you mute hands-free) the Mac's input becomes the virtual microphone, then your normal microphone comes back. During that time any other app using System Default also hears the phone.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
-            if host.defaultInputSwitched {
-                HStack {
-                    Text("The Mac's default input is the virtual microphone (set by this app).").font(.caption)
-                    Spacer()
-                    Button("Restore") { host.restoreDefaultInput() }.controlSize(.small)
-                }
-            } else {
-                Button("Use as Default Input…") { confirmDefaultInput = true }
-                    .controlSize(.small)
-                    .disabled(host.loopbackDevice == nil)
-                    .alert("Make the virtual microphone the default input?", isPresented: $confirmDefaultInput) {
-                        Button("Switch") { host.useLoopbackAsDefaultInput() }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text(DefaultInputSwitcher.exposureWarning)
-                    }
+            HStack {
+                Text("Mac input").foregroundStyle(.secondary)
+                Spacer()
+                Text(inputReadout)
             }
+            .font(.caption)
+            .accessibilityElement(children: .combine)
+            if case .pendingRestore(let why) = host.inputStatus {
+                Label("Your normal microphone isn't back yet: \(why)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if case .askForNormalMicrophone(let suggested) = host.inputRepair {
+                normalMicrophonePicker(suggested: suggested)
+            }
+            Button("Restore Mac Microphone Now") { host.restoreMacMicrophoneNow() }
+                .controlSize(.small)
+                .disabled(!host.currentInputIsLoopback && host.inputStatus == .idle)
             Text("Speech from the iPhone plays only into the virtual microphone, by device. Nothing is recorded, logged or kept, and audio stops when the Mac locks, the phone disconnects or you turn this off.")
                 .font(.caption).foregroundStyle(.secondary)
         } header: {
             Text("Live Speech from iPhone")
         }
         .onAppear { host.refreshLoopback() }
+    }
+
+    private var inputReadout: String {
+        switch host.inputStatus {
+        case .switching: "Switching to \(host.loopbackDevice?.name ?? "the virtual microphone")…"
+        case .borrowed: "\(host.currentInputName) · while you talk"
+        case .restoring: "Putting your microphone back…"
+        case .idle, .pendingRestore: host.currentInputName
+        }
+    }
+
+    /// One time, when the Mac's input is the virtual microphone and nothing
+    /// proves Moonlid chose it: never guess the old microphone.
+    @ViewBuilder
+    private func normalMicrophonePicker(suggested: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("The Mac's input is the virtual microphone, and Moonlid can't tell who chose it. Pick your normal microphone; Moonlid switches to the virtual one only while you talk.")
+                .font(.caption)
+            Picker("Normal microphone", selection: $normalMicUID) {
+                ForEach(host.normalMicrophoneCandidates) { device in
+                    Text(device.name).tag(device.uid)
+                }
+            }
+            HStack {
+                Button("Use This Microphone") { host.chooseNormalMicrophone(uid: normalMicUID) }
+                    .disabled(normalMicUID.isEmpty)
+                Button("Keep the Virtual Microphone") { host.keepLoopbackAsInput() }
+            }
+            .controlSize(.small)
+        }
+        .onAppear { if normalMicUID.isEmpty { normalMicUID = suggested ?? host.normalMicrophoneCandidates.first?.uid ?? "" } }
     }
 
     private var candidates: [AudioDevice] {
@@ -312,30 +351,6 @@ struct SkydiveMicSection: View {
             return "Checked \(date.formatted(date: .abbreviated, time: .shortened)). Live speech is allowed to use this device."
         }
         return "Before live speech: play the test phrase with Skydive listening on this device, and tick the box only if Skydive heard it."
-    }
-}
-
-// MARK: Menu bar
-
-struct SkydiveMenuSection: View {
-    @ObservedObject var host: SkydiveHost
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                Text(host.headline).font(.subheadline.bold())
-            }
-            Text(host.sleepReport.summary).font(.caption).foregroundStyle(.secondary)
-            if host.availability.isActive {
-                Button("End Availability") { host.stopAvailability() }.controlSize(.small)
-            } else {
-                Button("Keep Available · \(host.preferences.lastChoice.label)") { host.startAvailability() }
-                    .controlSize(.small)
-            }
-            if let problem = host.problem {
-                Text(problem).font(.caption).foregroundStyle(.red)
-            }
-        }
     }
 }
 

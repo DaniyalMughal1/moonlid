@@ -24,8 +24,16 @@ struct RemoteFinderView: View {
     @State private var renameText = ""
     @State private var askingNewFolder = false
     @State private var newFolderName = ""
+    /// Files are being dragged over the panel (from Files, Photos or another app in Split View).
+    @State private var dropTargeted = false
 
     private var macName: String { workspace.hostName }
+
+    /// Where a drop would go, or nil when the open place can't take one.
+    private var dropDestination: String? {
+        guard case .folder = files.location, files.grant?.capabilities.contains("upload") == true else { return nil }
+        return title
+    }
 
     var body: some View {
         ZStack {
@@ -34,6 +42,9 @@ struct RemoteFinderView: View {
                 .onTapGesture { files.close() }
                 .accessibilityHidden(true)
             panel
+                .overlay { dropHighlight }
+                // A drop uploads into the open folder on the Mac (the same grant and checks as Upload Files).
+                .onDrop(of: [.data], isTargeted: $dropTargeted) { providers in files.dropFiles(providers) }
                 .frame(width: min(safe.width - 16, 760), height: max(240, safe.height - 16))
                 .position(x: safe.midX, y: safe.midY)
             if let preview = files.preview {
@@ -149,6 +160,25 @@ struct RemoteFinderView: View {
             return String(localized: "Search \(path.last ?? root.name)")
         }
         return String(localized: "Search all approved folders")
+    }
+
+    @ViewBuilder
+    private var dropHighlight: some View {
+        if dropTargeted {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(dropDestination == nil ? Color.secondary : Color.accentColor, lineWidth: 3)
+                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.black.opacity(0.35)))
+                .overlay {
+                    Label(dropDestination.map { String(localized: "Upload to “\($0)” on \(macName)") }
+                          ?? String(localized: "Open a folder you can add to first"),
+                          systemImage: dropDestination == nil ? "nosign" : "square.and.arrow.down.on.square")
+                        .font(.headline)
+                        .padding(14)
+                        .background(.regularMaterial, in: Capsule())
+                }
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("remoteFinderDropTarget")
+        }
     }
 
     private var title: String {

@@ -72,6 +72,12 @@ struct WakeConnectAttempt: Equatable {
     private(set) var attemptID: UInt64 = 0
     private(set) var peerID: String?
     private(set) var wolBurstsSent = 0
+    /// Wake packets the system actually sent. iOS refuses broadcasts to an app without Apple's
+    /// multicast entitlement, so a packet tried isn't a packet sent (`WakeTruth`).
+    private(set) var wolDelivered = 0
+    private(set) var wolRefusedBySystem = 0
+    /// The system refused every wake packet tried so far: say so, never "Waking…".
+    var wakeUnavailable: Bool { wolBurstsSent > 0 && wolDelivered == 0 && wolRefusedBySystem > 0 }
     private(set) var connectRequestRenewals = 0
     /// A session reached this attempt and was then lost: the Connect request
     /// it answered is gone and may be asked again (`shouldRenewConnectRequest`).
@@ -129,6 +135,8 @@ struct WakeConnectAttempt: Equatable {
         self.peerID = peerID
         stage = .preparing
         wolBurstsSent = 0
+        wolDelivered = 0
+        wolRefusedBySystem = 0
         connectRequestRenewals = 0
         connectRequestAnswered = false
         promoteGeneration = nil
@@ -152,6 +160,10 @@ struct WakeConnectAttempt: Equatable {
     /// is what drives that transition. Requiring `.waking` alone here was a
     /// bug: it silently capped every burst at 1 packet instead of 3.
     @discardableResult
+    mutating func recordWOLResult(delivered: Bool, refusedBySystem: Bool = false) {
+        if delivered { wolDelivered += 1 } else if refusedBySystem { wolRefusedBySystem += 1 }
+    }
+
     mutating func recordWOLSent() -> Bool {
         guard stage == .waking || stage == .waitingForConnection,
               wolBurstsSent < Self.maxWOLBursts else { return false }
@@ -246,5 +258,56 @@ struct WakeConnectAttempt: Equatable {
         guard isActive else { return false }
         stage = .failed(reason)
         return true
+    }
+}
+
+/// What Wake & Connect may truthfully say (WakeTruthTests).
+enum WakeTruth {
+    enum Outcome: Equatable {
+        /// The Mac answered without any wake packet leaving this device.
+        case reconnected
+        /// A wake packet left and then the Mac answered. It may already have been awake.
+        case connectedAfterWakePacket
+        /// The Mac woke its display for this session (Promote Interactive Wake succeeded).
+        case displayWoken
+
+        var text: String {
+            switch self {
+            case .reconnected: String(localized: "Reconnected")
+            case .connectedAfterWakePacket: String(localized: "Connected after a wake packet")
+            case .displayWoken: String(localized: "Connected · display on")
+            }
+        }
+    }
+
+    static func outcome(delivered: Int, displayWoken: Bool) -> Outcome {
+        if displayWoken { return .displayWoken }
+        return delivered > 0 ? .connectedAfterWakePacket : .reconnected
+    }
+
+    /// Before the Mac answers: "Waking…" only once a packet really left.
+    static func progressLabel(stage: WakeConnectStage, delivered: Int, unavailable: Bool) -> String {
+        switch stage {
+        case .preparing, .waking, .waitingForConnection:
+            delivered > 0 ? String(localized: "Waking…")
+                : unavailable ? String(localized: "Connecting… · can't send wake") : String(localized: "Connecting…")
+        case .authenticating: String(localized: "Connecting…")
+        case .promoting: String(localized: "Waking display…")
+        case .waitingForVideo: String(localized: "Starting video…")
+        case .connected: String(localized: "Connected")
+        case .idle, .failed: ""
+        }
+    }
+
+    static func unavailableNote(_ unavailable: Bool) -> String? {
+        unavailable
+            ? String(localized: "This iPhone can't send wake packets: iOS only allows them for apps with Apple's multicast permission, which this build doesn't have. An awake Mac still connects; a sleeping one won't wake from here.")
+            : nil
+    }
+
+    /// The system, not the network, refused the broadcast.
+    static func refusedBySystem(_ error: WakeOnLAN.SendError) -> Bool {
+        if case .sendFailed(let code) = error { return code == EHOSTUNREACH || code == EPERM || code == EACCES }
+        return false
     }
 }

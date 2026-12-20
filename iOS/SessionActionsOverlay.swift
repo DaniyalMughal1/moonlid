@@ -14,6 +14,13 @@ struct SessionActionsOverlay: View {
     let actions: [ReceiverSessionAction]
     let onAction: (ReceiverSessionAction) -> Void
     let onCancel: () -> Void
+    /// Switch Macs: every paired Mac with its state (`MacSwitchPolicy`), the current one included.
+    var switchChoices: [MacSwitchChoice] = []
+    var onSwitch: (MacSwitchChoice) -> Void = { _ in }
+    /// Closed lid: "Ready to close the lid", or the first thing to fix on the Mac (ClosedLidReadiness).
+    var readiness: String?
+    var fullScreenActive = false
+    @State private var showingMacs = false
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -90,13 +97,19 @@ struct SessionActionsOverlay: View {
 
     private var card: some View {
         VStack(spacing: 12) {
-            Text("Connected to \(macName)")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityFocused($titleFocused)
-                .padding(.bottom, 4)
+            title
+            if showingMacs {
+                macList
+            }
+            if let readiness {
+                Label(readiness, systemImage: readiness.hasPrefix("Ready") ? "moon.fill" : "moon")
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(readiness.hasPrefix("Ready") ? Color.green : Color.secondary)
+                    .accessibilityIdentifier("sessionActionsReadiness")
+                    .padding(.bottom, 4)
+            }
             ForEach(actions, id: \.self) { action in
                 actionButton(action)
             }
@@ -146,6 +159,18 @@ struct SessionActionsOverlay: View {
             .accessibilityIdentifier("sessionActionsHome")
         case .lockMac:
             lockMacRow
+        case .sleepMac:
+            SleepMacRow(workspace: workspace, macName: macName, onTap: { onAction(.sleepMac) })
+        case .fullScreen:
+            Button { onAction(.fullScreen) } label: {
+                Label(ReceiverSessionActionsPolicy.fullScreenTitle(active: fullScreenActive),
+                      systemImage: fullScreenActive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .frame(maxWidth: .infinity, minHeight: 32)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .accessibilityHint(Text("Shows only the Mac's picture and Talk. A small Exit button stays at the top."))
+            .accessibilityIdentifier("sessionActionsFullScreen")
         case .rearrangeControls:
             Button { onAction(.rearrangeControls) } label: {
                 label("Rearrange Controls")
@@ -196,10 +221,118 @@ struct SessionActionsOverlay: View {
         }
     }
 
+    /// The current Mac's name; with other paired Macs, a tap lists them to switch to.
+    @ViewBuilder
+    private var title: some View {
+        if switchChoices.count > 1 {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showingMacs.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Connected to \(macName)")
+                    Image(systemName: showingMacs ? "chevron.up" : "chevron.down")
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityFocused($titleFocused)
+            .accessibilityHint(Text("Shows your other paired Macs to switch to."))
+            .accessibilityIdentifier("sessionActionsSwitchMac")
+            .padding(.bottom, 4)
+        } else {
+            Text("Connected to \(macName)")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityFocused($titleFocused)
+                .padding(.bottom, 4)
+        }
+    }
+
+    private var macList: some View {
+        VStack(spacing: 6) {
+            ForEach(Array(switchChoices.enumerated()), id: \.element.id) { index, choice in
+                Button { onSwitch(choice) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: choice.reach == .current ? "checkmark.circle.fill" : "desktopcomputer")
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(choice.name).font(.body.weight(.semibold))
+                            Text(MacSwitchPolicy.reachLabel(choice.reach)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!MacSwitchPolicy.selectable(choice))
+                .accessibilityLabel(Text("\(choice.name), \(MacSwitchPolicy.reachLabel(choice.reach))"))
+                .accessibilityHint(MacSwitchPolicy.selectable(choice) ? Text("Ends this session and connects to it.") : Text(""))
+                .accessibilityIdentifier("switchMacChoice\(index)")
+            }
+            Text("Only Macs you've paired are listed.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.bottom, 6)
+    }
+
     private func label(_ title: LocalizedStringKey) -> some View {
         Text(title)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, minHeight: 30)
+    }
+}
+
+/// Sleep Mac, beside Lock Mac: a confirmation, then only the Mac's own answer
+/// (SleepMacFlow). Nothing is resent by itself.
+struct SleepMacRow: View {
+    @ObservedObject var workspace: WorkspaceModel
+    let macName: String
+    let onTap: () -> Void
+    @State private var confirming = false
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Button(action: onTap) {
+                Text(workspace.sleepFlow.isSending ? "Asking the Mac…" : "Sleep Mac")
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 30)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(workspace.sleepFlow.isSending)
+            .accessibilityHint(Text("Asks you to confirm, then asks the Mac to sleep."))
+            .accessibilityIdentifier("sessionActionsSleepMac")
+            .confirmationDialog(SleepMacFlow.confirmTitle, isPresented: $confirming, titleVisibility: .visible) {
+                Button("Sleep Mac", role: .destructive) { workspace.confirmSleepMac() }
+                    .accessibilityIdentifier("sleepMacConfirm")
+                Button("Cancel", role: .cancel) { workspace.cancelSleepMac() }
+                    .accessibilityIdentifier("sleepMacCancel")
+            } message: {
+                Text(SleepMacFlow.confirmMessage(macName: macName))
+            }
+            .onChange(of: workspace.sleepFlow.isConfirming) { confirming = $0 }
+            // Dismissed without a button (tap outside): nothing was confirmed.
+            .onChange(of: confirming) { shown in
+                if !shown, workspace.sleepFlow.isConfirming { workspace.cancelSleepMac() }
+            }
+            if case .done(let outcome) = workspace.sleepFlow.phase {
+                Text(SleepMacFlow.text(outcome))
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("sleepMacStatus")
+            }
+        }
     }
 }

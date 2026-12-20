@@ -121,6 +121,7 @@ func recover(apply: Bool) {
     let journal = OwnedChangeJournal(fileURL: paths.journal)
     if let problem = journal.loadError { print("Journal: \(problem)") }
     let beat = HeartbeatFile.read(paths.heartbeat)
+    let hostAlive = beat.map { HostProcess.isHost(pid: $0.pid, expectedPath: $0.hostPath) } ?? false
     let health = HostHealthPolicy.evaluate(
         beat, now: Date(), currentBoot: BootSession.current(),
         processAlive: { pid in HostProcess.isHost(pid: pid, expectedPath: beat?.hostPath) },
@@ -151,7 +152,8 @@ func recover(apply: Bool) {
         return
     }
     switch health {
-    case .healthy, .restartGrace:
+    case .healthy, .restartGrace, .idle where hostAlive:
+        // `.idle` with the app still there: it writes no heartbeat while the recovery helper is off.
         print("The app is running (or just restarted): use Restore Brightness / Restore Microphone in its Settings instead.")
         return
     case .failed, .staleBoot, .idle:

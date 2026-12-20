@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Draw every Moonlid icon and brand image from code, so they can be redrawn.
 
-    ~/Library/Caches/SkydiveRemote/freefall-bundle/Freefall/python/bin/python3 -I \
-        tools/brand/make-icons.py [--preview DIR]
+    python3 -I tools/brand/make-icons.py [--preview DIR]
 
 Needs Pillow and NumPy. Run from anywhere; paths are relative to the repo.
 

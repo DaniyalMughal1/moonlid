@@ -82,7 +82,7 @@ see [AndroidReceiver/README.md](../../AndroidReceiver/README.md).
 | Per-receiver input consent ("Allow Input") | `Mac/InputControlConsent.swift`, `Mac/ReceiverInputAuthorizationStore.swift` |
 | Smart Touch (Experimental) Accessibility target classification | `Mac/SmartTouchTargetClassifier.swift` |
 | User-facing status | `Mac/CanonicalRuntimeStatus.swift`, `Mac/MacSenderStatusSink.swift` |
-| Settings / menu bar UI | `Mac/*SettingsView.swift`, `Mac/MenuBarQuickView.swift` |
+| Settings / menu bar UI | `Mac/*SettingsView.swift`, `Mac/KeepAwakeMenu*.swift` (the status item's menu), `Mac/MenuBarPresenceController.swift` |
 
 ### iPhone/iPad Receiver (`iOS/` + `Shared/`)
 

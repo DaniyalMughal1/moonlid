@@ -93,12 +93,16 @@ public enum MicRoute: Equatable, Sendable {
     case virtualMic
     /// Decoded audio is transcribed on this Mac and submitted as text.
     case localTranscription
+    /// One-hold Talk into the Mac's focused app: the Mac sends that app's own
+    /// shortcut (set up on the Mac) and plays the audio into the virtual mic.
+    case focusedApp
     case refused(String)
 
     public var label: String {
         switch self {
         case .virtualMic: "Virtual microphone"
         case .localTranscription: "Transcribed on this Mac"
+        case .focusedApp: "Focused app"
         case .refused(let why): why
         }
     }
@@ -108,8 +112,26 @@ public enum MicRoutePolicy {
     /// Where a phone's microphone audio may go. A phone that predates agent
     /// selection keeps the old virtual-microphone path, but only while Skydive
     /// or Manual is selected: it must never unknowingly talk to another agent.
-    public static func route(selected: AgentDescriptor, peerKnowsAgents: Bool, suspended: Bool) -> MicRoute {
+    public static func route(selected: AgentDescriptor, peerKnowsAgents: Bool, suspended: Bool,
+                             focusedTalk: Bool = false) -> MicRoute {
         if suspended { return .refused("Microphone paused while the Mac is locked or control is lost") }
+        // Focused-app Talk is its own negotiated route: it works with Manual
+        // Desktop (no agent capabilities) and with Skydive, without pretending
+        // the focused app is Skydive and without changing the selected agent.
+        // Freefall and other agents keep their own routes.
+        if focusedTalk {
+            switch selected.kind {
+            case .manual, .skydive: return .focusedApp
+            case .freefall: break
+            case .adapter, .appProfile:
+                // An agent that takes no speech (an app you only open, or one
+                // whose voice route isn't set up) leaves Talk into the focused
+                // app working, so Claude's or another app's dictation stays usable.
+                if !selected.capabilities.contains(.voiceText), !selected.capabilities.contains(.voiceVirtualMic) {
+                    return .focusedApp
+                }
+            }
+        }
         guard peerKnowsAgents else {
             switch selected.kind {
             case .skydive, .manual: return .virtualMic

@@ -548,26 +548,6 @@ private struct StepRow: View {
     }
 }
 
-extension ReceiverGesture {
-    /// Semantic actions a button or sequence step may use.
-    static let oneTapActions: [ReceiverGesture] = [.menuBar, .showDesktop, .controlCenter, .missionControl,
-                                                   .appExpose, .launchpad, .spotlight, .nextSpace, .previousSpace]
-
-    var title: String {
-        switch self {
-        case .missionControl: return String(localized: "Mission Control")
-        case .appExpose: return String(localized: "App Exposé")
-        case .nextSpace: return String(localized: "Next Space")
-        case .previousSpace: return String(localized: "Previous Space")
-        case .showDesktop: return String(localized: "Show Desktop")
-        case .launchpad: return String(localized: "Launchpad")
-        case .spotlight: return String(localized: "Spotlight")
-        case .controlCenter: return String(localized: "Control Center")
-        case .menuBar: return String(localized: "Menu Bar")
-        }
-    }
-}
-
 /// Captures one key combination from a hardware keyboard: modifiers held,
 /// plus every ordinary key pressed before the first release.
 struct ShortcutRecorder: UIViewRepresentable {

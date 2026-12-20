@@ -1,16 +1,13 @@
-import Sparkle
 import SwiftUI
 
 /// The Receiver application itself — its name on the network, connection
-/// behavior, app behavior, updates, and support. Mirrors Mac Sender's System
-/// page layout.
+/// behavior, app behavior and support. Mirrors Mac Sender's System page layout.
 struct ReceiverSystemSettingsView: View {
     @ObservedObject var controller: ReceiverController
-    let updater: SPUStandardUpdaterController?
 
     var body: some View {
         WithReceiver(controller) { receiver in
-            ReceiverSystemPage(receiver: receiver, controller: controller, updater: updater)
+            ReceiverSystemPage(receiver: receiver, controller: controller)
         }
     }
 }
@@ -18,7 +15,6 @@ struct ReceiverSystemSettingsView: View {
 private struct ReceiverSystemPage: View {
     @ObservedObject var receiver: StreamReceiver
     let controller: ReceiverController
-    let updater: SPUStandardUpdaterController?
     @AppStorage("showAnalytics") private var showAnalytics = false
 
     private var appVersion: String {
@@ -50,14 +46,6 @@ private struct ReceiverSystemPage: View {
                     ReceiverCaption("FPS, bitrate, frame timing, and latency graphs at the bottom of the video window while streaming — the same HUD the iPhone app has.")
                 }
                 ReceiverCaption("Closing this window keeps Moonlid Receiver running and available as a display. While a stream is on screen this Mac stays awake; if its screen sleeps, the other Mac is told and reconnects after it wakes.")
-            }
-
-            Section("Updates") {
-                if let updater {
-                    CheckForUpdatesView(updater: updater)
-                } else {
-                    ReceiverCaption("Updater unavailable")
-                }
             }
 
             Section("Support") {

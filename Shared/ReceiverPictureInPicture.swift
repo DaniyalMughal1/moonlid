@@ -39,6 +39,8 @@ struct ReceiverPictureInPictureConditions: Equatable {
     var videoEnabled: Bool
     /// Home is in front with the session kept behind it (#121).
     var sessionOnHome = false
+    /// The optional app lock is locked: no window of the Mac at all.
+    var appLocked = false
 
     static let inactive = ReceiverPictureInPictureConditions(
         preferenceEnabled: false, systemSupported: false, rendersThroughDisplayLayer: false,
@@ -48,7 +50,7 @@ struct ReceiverPictureInPictureConditions: Equatable {
     /// it down whenever this is false keeps nothing attached to the display
     /// layer while PiP can't be used.
     var hostsController: Bool {
-        preferenceEnabled && systemSupported && rendersThroughDisplayLayer && receiverSurfaceShown
+        preferenceEnabled && systemSupported && rendersThroughDisplayLayer && receiverSurfaceShown && !appLocked
     }
 
     /// Frames are arriving from a live session.
@@ -116,20 +118,59 @@ struct ReceiverPictureInPictureLifecycle: Equatable {
         case lingering
         /// Backgrounded with Picture in Picture showing the stream.
         case live
+        /// The device locked while Picture in Picture had the stream: the
+        /// session is kept (as a linger keeps it), the picture is hidden and
+        /// nothing reaches the Mac until the person is back.
+        case lockedInPictureInPicture
     }
 
     /// What the app should do on entering the background.
     enum BackgroundAction: Equatable {
-        /// The device locked: end the session, exactly as without PiP.
+        /// The device locked without Picture in Picture: end the session.
         case sleep
         /// A plain app switch without PiP: pause rendering and park recovery.
         case linger
         /// Picture in Picture is showing the stream: keep it live.
         case keepLive
+        /// The device locked while Picture in Picture had the stream: keep
+        /// the session, hide the picture, stop input and the microphone.
+        case holdLocked
     }
+
+    /// What the app should do when the device starts locking.
+    enum LockAction: Equatable {
+        /// No Picture in Picture: end the session, as before.
+        case sleep
+        /// Picture in Picture had the stream: keep the session, hidden.
+        case holdLocked
+    }
+
+    /// What the app should do when the device unlocks while it is still in
+    /// the background (the person unlocked into another app).
+    enum UnlockAction: Equatable {
+        /// Nothing changes here (no lock was held, or the app is in front:
+        /// the scene's own activation brings everything back).
+        case none
+        /// The window survived the lock: show the live picture in it again.
+        case resumeWindow
+        /// App Lock is locked: no picture of the Mac until it is unlocked in
+        /// the app. Close the window and keep the session hidden.
+        case closeWindowForAppLock
+        /// The window closed during the lock: the session stays kept, as
+        /// after an app switch, and comes back when the app does.
+        case stayHidden
+    }
+
+    /// How long after a Picture in Picture window closed in the background a
+    /// lock still counts as locking it. AVKit may report the stop before or
+    /// after the lock notification, so the order of those callbacks can't
+    /// decide whether the session ends.
+    static let lockGrace: TimeInterval = 5
 
     private(set) var phase = Phase.inactive
     private(set) var presence = Presence.foreground
+    /// When a window last closed while the app was in the background.
+    private(set) var endedInBackgroundAt: Date?
 
     /// PiP is up or on its way up or down — the stream must keep flowing.
     var isEngaged: Bool { phase != .inactive }
@@ -139,8 +180,26 @@ struct ReceiverPictureInPictureLifecycle: Equatable {
     /// as a stop begins so the restore animation lands on the real layer.
     var isShowingWindow: Bool { phase == .starting || phase == .active }
 
-    mutating func sceneDidBackground(deviceLocked: Bool) -> BackgroundAction {
+    /// The session is being kept across a lock that happened during Picture in Picture.
+    var holdsLockedSession: Bool { presence == .lockedInPictureInPicture }
+
+    /// Whether a lock now is a lock of Picture in Picture: a window is
+    /// engaged, a lock is already being held, or a window closed in the
+    /// background a moment ago (its stop raced the lock).
+    private func pictureInPictureOwnsLock(now: Date) -> Bool {
+        if isEngaged || holdsLockedSession { return true }
+        guard let endedInBackgroundAt else { return false }
+        let elapsed = now.timeIntervalSince(endedInBackgroundAt)
+        return elapsed >= 0 && elapsed <= Self.lockGrace
+    }
+
+    mutating func sceneDidBackground(deviceLocked: Bool, now: Date = Date()) -> BackgroundAction {
+        if holdsLockedSession { return .holdLocked }
         if deviceLocked {
+            if pictureInPictureOwnsLock(now: now) {
+                presence = .lockedInPictureInPicture
+                return .holdLocked
+            }
             presence = .asleep
             return .sleep
         }
@@ -161,13 +220,38 @@ struct ReceiverPictureInPictureLifecycle: Equatable {
     mutating func sceneDidActivate() -> Bool {
         let returningFromBackground = presence != .foreground
         presence = .foreground
+        endedInBackgroundAt = nil
         return returningFromBackground && isShowingWindow
     }
 
-    /// The device is locking while backgrounded; the sleep that follows
-    /// replaces any linger, applied or deferred.
-    mutating func deviceWillLock() {
+    /// The device is locking. Without Picture in Picture the session sleeps,
+    /// and that sleep replaces any linger, applied or deferred. With Picture
+    /// in Picture (engaged, or closed in the background within `lockGrace`)
+    /// the session is kept, whichever of the lock and the window's stop
+    /// arrives first.
+    mutating func deviceWillLock(now: Date = Date()) -> LockAction {
+        if pictureInPictureOwnsLock(now: now) {
+            presence = .lockedInPictureInPicture
+            return .holdLocked
+        }
         if presence != .foreground { presence = .asleep }
+        return .sleep
+    }
+
+    /// The device unlocked while the app is still in the background. With the
+    /// app in front this changes nothing: `sceneDidActivate` follows.
+    mutating func deviceDidUnlock(appActive: Bool, appLocked: Bool) -> UnlockAction {
+        guard holdsLockedSession, !appActive else { return .none }
+        if appLocked {
+            // Still kept and hidden; the window (if any) closes.
+            return isShowingWindow ? .closeWindowForAppLock : .stayHidden
+        }
+        if isShowingWindow {
+            presence = .live
+            return .resumeWindow
+        }
+        presence = .lingering
+        return .stayHidden
     }
 
     /// Returns whether an already-applied linger must be undone (resume
@@ -185,11 +269,14 @@ struct ReceiverPictureInPictureLifecycle: Equatable {
 
     /// Picture in Picture stopped or failed to start. Returns whether the
     /// linger held off while it was showing must be applied now, because the
-    /// app is still in the background with nothing on screen.
-    mutating func pictureInPictureDidEnd() -> Bool {
+    /// app is still in the background with nothing on screen. A window that
+    /// closes during a held lock changes nothing: the session is already
+    /// kept and hidden.
+    mutating func pictureInPictureDidEnd(now: Date = Date()) -> Bool {
         phase = .inactive
         guard presence == .live else { return false }
         presence = .lingering
+        endedInBackgroundAt = now
         return true
     }
 }

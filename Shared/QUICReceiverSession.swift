@@ -127,12 +127,6 @@ final class QUICReceiverContext: @unchecked Sendable {
         if closeGroups { groups.closeAll(error: nil) }
     }
 
-    /// Whether hello may advertise QUIC: only while a listener is bound.
-    func isListening() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return listening
-    }
-
     func setListening(_ value: Bool) {
         lock.lock()
         let changed = listening != value

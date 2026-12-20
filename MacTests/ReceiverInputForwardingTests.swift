@@ -146,7 +146,6 @@ final class ReceiverInputForwardingTests: XCTestCase {
         XCTAssertNil(forwarder.keyDown(keyCode: 0x00, isRepeat: false, modifiers: none), "typed keys stay local")
         XCTAssertEqual(forwarder.modifiersChanged(mods([.command])), [])
         XCTAssertEqual(forwarder.scrolled(dxPoints: 0, dyPoints: 5, inside: true, videoPixelsPerPoint: 2), [])
-        XCTAssertEqual(forwarder.gesture(.magnify, phase: .began, delta: 0.1), [])
     }
 
     func testRequestControlUsesTheExistingRequestOnce() {
@@ -249,22 +248,6 @@ final class ReceiverInputForwardingTests: XCTestCase {
                        [.scroll(dx: -3, dy: 8)])
         XCTAssertEqual(forwarder.scrolled(dxPoints: 0, dyPoints: 4, inside: false, videoPixelsPerPoint: 2), [])
         XCTAssertEqual(forwarder.scrolled(dxPoints: 0, dyPoints: 0, inside: true, videoPixelsPerPoint: 2), [])
-    }
-
-    func testPinchAndRotateFollowTheirLifecycle() {
-        var forwarder = controlling()
-        XCTAssertEqual(forwarder.gesture(.rotate, phase: .changed, delta: 0.1), [], "no began")
-        XCTAssertEqual(forwarder.gesture(.magnify, phase: .began, delta: 0), [.gesture(.magnify, .began, delta: 0)])
-        XCTAssertEqual(forwarder.gesture(.magnify, phase: .changed, delta: 0.05), [.gesture(.magnify, .changed, delta: 0.05)])
-        XCTAssertEqual(forwarder.gesture(.magnify, phase: .ended, delta: 0), [.gesture(.magnify, .ended, delta: 0)])
-        XCTAssertEqual(forwarder.gesture(.magnify, phase: .ended, delta: 0), [])
-    }
-
-    func testFocusLossMidPinchCancelsIt() {
-        var forwarder = controlling()
-        _ = forwarder.gesture(.magnify, phase: .began, delta: 0)
-        XCTAssertEqual(forwarder.windowKeyChanged(false), [.gesture(.magnify, .cancelled, delta: 0), .cancelAll])
-        XCTAssertEqual(forwarder.gesture(.magnify, phase: .ended, delta: 0), [])
     }
 
     // MARK: - Keyboard

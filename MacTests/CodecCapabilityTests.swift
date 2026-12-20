@@ -629,23 +629,11 @@ final class CodecCapabilityTests: XCTestCase {
 
     // MARK: - Wire-version currency (TEST 15)
 
-    func testHevcCodecWireVersionIsFixedAtNineteen() {
-        XCTAssertEqual(WireProtocol.hevcCodecWireVersion, 19)
-    }
-
     func testWireProtocolVersionIsCurrentlyTwentyTwo() {
-        // Additive feature (this milestone bumps `WireProtocol.version`
-        // itself, following the same convention as every prior additive
-        // feature in this file — e.g. `maxFPSWireVersion`,
-        // `streamingPriorityWireVersion`). A future milestone that bumps
-        // this further should update this canary deliberately, the same
-        // way `MirrorUnavailableOfferPolicyTests` documents superseding
-        // `StreamingPriorityTests`' matching canary.
-        // Superseded by Smart Touch (`smartTouchWireVersion`, pv 20), then
-        // session invitations (`sessionInvitationWireVersion`, pv 21), then
-        // the optional QUIC transport (`quicTransportWireVersion`, pv 22).
+        // A future milestone that bumps the wire should update this canary
+        // deliberately. Every Moonlid build speaks 23, so 23 is also the
+        // oldest peer this build supports.
         XCTAssertEqual(WireProtocol.version, 23)
-        XCTAssertEqual(WireProtocol.quicTransportWireVersion, 22)
-        XCTAssertEqual(WireProtocol.minSupportedPeer, 1)
+        XCTAssertEqual(WireProtocol.minSupportedPeer, 23)
     }
 }

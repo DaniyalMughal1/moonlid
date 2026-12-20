@@ -191,15 +191,27 @@ struct CursorPollCadence: Equatable {
     static let idlePositionInterval: TimeInterval = 0.05      // 20 Hz
     static let activeSpriteInterval: TimeInterval = 0.033     // 30 Hz
     static let idleSpriteInterval: TimeInterval = 0.1         // 10 Hz
+    /// Nothing may be sent (the Mac is locked, the session isn't ready): just often enough to
+    /// notice it may send again.
+    static let gatedPositionInterval: TimeInterval = 0.25     // 4 Hz
+    static let gatedSpriteInterval: TimeInterval = 1          // 1 Hz
     static let idleAfter: TimeInterval = 2
 
-    enum Change: Equatable { case becameIdle, becameActive }
+    enum Change: Equatable { case becameIdle, becameActive, becameGated }
 
     private(set) var isIdle = false
+    private(set) var isGated = false
     private var lastMovedAt: TimeInterval?
 
-    /// One poll. Returns the change to apply to the timers, nil when none.
+    /// One poll that may send. Returns the change to apply to the timers, nil when none.
     mutating func poll(moved: Bool, now: TimeInterval) -> Change? {
+        if isGated {
+            // Allowed again (unlocked, ready): full rate at once, the pointer is about to matter.
+            isGated = false
+            isIdle = false
+            lastMovedAt = now
+            return .becameActive
+        }
         if moved || lastMovedAt == nil {
             lastMovedAt = now
             guard isIdle else { return nil }
@@ -211,8 +223,19 @@ struct CursorPollCadence: Equatable {
         return .becameIdle
     }
 
-    var positionInterval: TimeInterval { isIdle ? Self.idlePositionInterval : Self.activePositionInterval }
-    var spriteInterval: TimeInterval { isIdle ? Self.idleSpriteInterval : Self.activeSpriteInterval }
+    /// One poll that may send nothing. The first one slows both polls right down.
+    mutating func gated() -> Change? {
+        guard !isGated else { return nil }
+        isGated = true
+        return .becameGated
+    }
+
+    var positionInterval: TimeInterval {
+        isGated ? Self.gatedPositionInterval : isIdle ? Self.idlePositionInterval : Self.activePositionInterval
+    }
+    var spriteInterval: TimeInterval {
+        isGated ? Self.gatedSpriteInterval : isIdle ? Self.idleSpriteInterval : Self.activeSpriteInterval
+    }
 }
 
 /// Auto pacing: how many frames a second a default-cap stream sends right

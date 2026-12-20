@@ -8,15 +8,6 @@ import Foundation
 /// (not `Mac/`) alongside the receiver code that answers the offer. See PROTOCOL.md's
 /// `mirrorUnavailable` section for the wire contract.
 enum MirrorUnavailableOfferPolicy {
-    /// Whether the Mac should offer Extend instead of failing Mirror
-    /// immediately: only when there is truly no usable physical display AND
-    /// the receiver's protocol version advertises understanding the offer.
-    /// An older receiver always gets today's existing clean failure instead
-    /// of sitting on a prompt it cannot show.
-    static func shouldOffer(hasUsablePhysicalDisplay: Bool, receiverProtocolVersion: Int) -> Bool {
-        !hasUsablePhysicalDisplay && receiverProtocolVersion >= WireProtocol.mirrorUnavailableWireVersion
-    }
-
     /// How long a Mirror start that finds no usable physical display waits
     /// for one before offering Extend (#255). After a sleep or network wake
     /// the display is usually asleep or still coming up, not gone; external

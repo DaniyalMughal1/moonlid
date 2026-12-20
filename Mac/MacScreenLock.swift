@@ -11,11 +11,8 @@ enum MacScreenLock {
         return posted ? .failed : .accessibility
     }
 
-    /// True while macOS shows the lock screen.
-    static var isLocked: Bool {
-        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
-        return (info["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
-    }
+    /// True while macOS shows the lock screen (the app's one session reading).
+    static var isLocked: Bool { MacLockReading.current() == .locked }
 
     /// Posts Control-Command-Q, then waits up to `timeout` for the lock screen. `done` runs on the
     /// main queue. Already locked counts as locked.

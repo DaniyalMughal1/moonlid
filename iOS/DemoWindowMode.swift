@@ -28,7 +28,22 @@ final class DemoWindowWorkspace: ObservableObject {
     }
 
     static let host = "demo.review-mac"
-    static let windows: [SampleWindow] = [
+    static let windows: [SampleWindow] = {
+        let list = standardWindows
+        #if DEBUG
+        // UI tests only: titles long enough to need truncating in a float's title pill.
+        if ProcessInfo.processInfo.environment["MEOW_UITEST_LONG_TITLES"] == "1" {
+            return list.map { w in
+                SampleWindow(id: w.id, app: w.app, bundle: w.bundle,
+                             title: w.title + " — Shared Draft for the Whole Team, Final Copy (2)",
+                             width: w.width, height: w.height, tint: w.tint, symbol: w.symbol)
+            }
+        }
+        #endif
+        return list
+    }()
+
+    private static let standardWindows: [SampleWindow] = [
         SampleWindow(id: 101, app: "Notes", bundle: "com.apple.Notes", title: "Trip Packing List", width: 1200, height: 820,
                      tint: Color(red: 0.98, green: 0.82, blue: 0.3), symbol: "note.text"),
         SampleWindow(id: 102, app: "Safari", bundle: "com.apple.Safari", title: "Moonlid — Help", width: 1440, height: 900,
@@ -261,6 +276,35 @@ struct DemoWindowModeView: View {
                       width: toolbarFrame.width, height: toolbarHeight)
     }
 
+    /// Where Open Floating Window puts its float: nil (the usual place) unless this toolbar would
+    /// sit on the float's title or close corner there. A portrait phone opens its first float just
+    /// above the picture's bottom, where the toolbar is, so the float could be neither moved nor
+    /// closed. The whole cascade then moves up so the first float sits in the middle of the room
+    /// above the toolbar, its lower grips (resize) clear of it too, and a second float still steps
+    /// off the first.
+    private func floatCentreClearOfToolbar(for w: CatalogWindowItem) -> WorkspacePoint? {
+        guard let bar = localToolbarFrame, area.width > 1, area.height > 1 else { return nil }
+        let aspect = w.width > 0 && w.height > 0 ? Double(w.width) / Double(w.height) : nil
+        let space = WorkspaceSize(width: area.width, height: area.height)
+        func drawn(_ r: WorkspaceRect) -> CGRect {
+            CGRect(x: area.minX + r.x * area.width, y: area.minY + r.y * area.height,
+                   width: r.width * area.width, height: r.height * area.height)
+        }
+        let shown = model.layout.floats.filter { $0.tuck == nil }.map(\.frame)
+        let float = drawn(WorkspaceFloatGeometry.openingFrame(aspect: aspect, in: space, avoiding: shown))
+        // Its title pill straddles the top edge; the close dot sits on the top corner.
+        let pill = CGFloat(WorkspaceFloatLayering.pillHeight)
+        let top = CGRect(x: float.minX, y: float.minY - pill / 2, width: float.width, height: pill * 1.5)
+        guard top.intersects(bar.insetBy(dx: -4, dy: -4)) else { return nil }
+        let first = drawn(WorkspaceFloatGeometry.defaultFrame(aspect: aspect, in: space))
+        let lift = max(first.midY - (area.minY + bar.minY) / 2, 0)
+        let lifted = float.offsetBy(dx: 0, dy: -lift)
+        // No room above it either: leave it where it was going.
+        guard lifted.minY - pill / 2 >= area.minY, !top.offsetBy(dx: 0, dy: -lift).intersects(bar) else { return nil }
+        return WorkspacePoint(x: Double((lifted.midX - area.minX) / area.width),
+                              y: Double((lifted.midY - area.minY) / area.height))
+    }
+
     /// The receiver's controls (the tray, the Function Tray…) in this view's own space: panes'
     /// tabs, dividers and floats' title pills keep clear of them, as in a live session.
     private var localReservedControls: [CGRect] {
@@ -326,7 +370,7 @@ struct DemoWindowModeView: View {
             Button(action: onShowDesktop) { Label("Show Desktop", systemImage: "display") }
                 .accessibilityIdentifier("demoShowDesktop")
             Button {
-                if let w = workspace.nextWindow { model.openFloating(w) }
+                if let w = workspace.nextWindow { model.openFloating(w, at: floatCentreClearOfToolbar(for: w)) }
             } label: { Label("Open Floating Window", systemImage: "macwindow.on.rectangle") }
                 .disabled(workspace.nextWindow == nil || !model.canFloatPanes)
                 .accessibilityIdentifier("demoOpenFloating")

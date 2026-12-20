@@ -150,6 +150,10 @@ final class ReceiverUISink: Sendable {
         target?.applySessionNegotiationUpdate(pendingApproval: pendingApproval, awaitingSenderName: awaitingSenderName)
     }
 
+    func publishLocalNetworkAvailable(_ available: Bool) {
+        target?.applyLocalNetworkAvailable(available)
+    }
+
     func publishLastForgottenPeerID(_ peerID: String) {
         target?.applyLastForgottenPeerIDUpdate(peerID)
     }

@@ -32,9 +32,8 @@ enum AppPresentationStore {
     static let newInstallDefault: AppPresentation = .dockAndMenuBar
     static let earlierDefault: AppPresentation = .menuBar
 
-    /// Written only by an earlier launch: Sparkle's first-launch flag (set as
-    /// the updater starts, so `resolve` must run before it), and the device
-    /// bookkeeping MeowDisplay keeps.
+    /// Written only by an earlier launch: the first-launch flag MeowDisplay's
+    /// updater set, and the device bookkeeping MeowDisplay keeps.
     static let previousLaunchMarkers = ["SUHasLaunchedBefore", "knownReceiverIdentifiers", "installIDByUDID"]
 
     /// The saved presentation, or the default for this Mac (saved). Idempotent.

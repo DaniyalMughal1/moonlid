@@ -11,6 +11,11 @@ struct AutoConnectPolicy {
 
     private(set) var knownIdentifiers: Set<String>
     private(set) var suppressedIdentifiers: Set<String> = []
+    /// Held off because an attempt couldn't reach the device (an explicit
+    /// Connect that timed out before the hello). Unlike a deliberate
+    /// suppression, this lifts as soon as the device is freshly seen again
+    /// on the local network, even if a Remote candidate keeps it listed.
+    private(set) var unreachableIdentifiers: Set<String> = []
     private(set) var pairingIdentifiers: Set<String> = []
     private var attempts: [String: UInt64] = [:]
     private var nextGeneration: UInt64 = 0
@@ -49,6 +54,18 @@ struct AutoConnectPolicy {
     mutating func allowExplicitConnection(_ identifiers: Set<String>) {
         remember(identifiers)
         suppressedIdentifiers.subtract(identifiers)
+        unreachableIdentifiers.subtract(identifiers)
+    }
+
+    /// An attempt couldn't reach the device: no automatic redial until it is seen again.
+    mutating func noteUnreachable(_ identifiers: Set<String>) {
+        unreachableIdentifiers.formUnion(identifiers)
+    }
+
+    /// The device's advertisement newly appeared on the local network (it
+    /// was not visible a moment ago): fresh evidence it can be reached.
+    mutating func noteFreshAppearance(_ identifiers: Set<String>) {
+        unreachableIdentifiers.subtract(identifiers)
     }
 
     /// How long a pairing may hold off automatic connection without reporting
@@ -83,6 +100,7 @@ struct AutoConnectPolicy {
     /// naturally falls away and a later appearance is a new availability cycle.
     mutating func updateAvailableIdentifiers(_ identifiers: Set<String>) {
         suppressedIdentifiers.formIntersection(identifiers)
+        unreachableIdentifiers.formIntersection(identifiers)
     }
 
     mutating func beginAutomaticAttempt(
@@ -95,7 +113,8 @@ struct AutoConnectPolicy {
               attempts[logicalID] == nil,
               !knownIdentifiers.isDisjoint(with: identifiers),
               pairingIdentifiers.isDisjoint(with: identifiers),
-              suppressedIdentifiers.isDisjoint(with: identifiers) else { return nil }
+              suppressedIdentifiers.isDisjoint(with: identifiers),
+              unreachableIdentifiers.isDisjoint(with: identifiers) else { return nil }
         return beginAttempt(logicalID: logicalID)
     }
 
@@ -137,6 +156,13 @@ struct AutoConnectPolicy {
     mutating func finish(_ attempt: Attempt) {
         guard isCurrent(attempt) else { return }
         attempts.removeValue(forKey: attempt.logicalID)
+    }
+
+    /// A session failed and stays listed only so its row can offer Connect
+    /// again. Its attempt slot is given back now: a failed corpse must never
+    /// block automatic connection for the device indefinitely.
+    mutating func attemptFailed(_ attempt: Attempt) {
+        finish(attempt)
     }
 
     private mutating func beginAttempt(logicalID: String) -> Attempt {

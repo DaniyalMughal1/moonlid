@@ -2,7 +2,7 @@ import CoreMedia
 import Foundation
 
 // Binary framing for Mac system-audio media (PROTOCOL.md section 5A,
-// introduced at `pv` 12 — see `WireProtocol.audioWireVersion`).
+// introduced at `pv` 12).
 //
 // Every wire frame is still `[4-byte length][payload]` (PROTOCOL.md section
 // 3). The existing section-4 demux heuristic classifies a payload as JSON
@@ -12,9 +12,9 @@ import Foundation
 // control messages are JSON. An audio media frame instead starts with a
 // dedicated one-byte marker, `0x01` (ASCII SOH), which cannot collide with
 // either existing shape and needs no heuristic: the receiver checks this
-// single byte before running the legacy demux at all. Because audio frames
-// are gated on `WireProtocol.audioWireVersion`, a peer below that version
-// never receives one, so there is no backward-compatibility hazard.
+// single byte before running the legacy demux at all. Audio frames are sent
+// only to a receiver that asked for audio (`audioRequest`), so a peer that
+// doesn't know them never receives one.
 enum AudioMediaFrame {
     /// First byte of every audio media frame payload.
     static let marker: UInt8 = 0x01

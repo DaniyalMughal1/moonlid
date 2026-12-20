@@ -27,7 +27,6 @@ modules_of() {
 # Upstream's pinned packages (project.yml), built once with SwiftPM.
 swift build --package-path "$deps" --scratch-path "$deps_build" >/dev/null
 pinned_modules=$(modules_of "$deps" "$deps_build")
-sparkle=$deps_build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64
 boringssl=$deps_build/checkouts/swift-crypto/Sources/CCryptoBoringSSL/include/module.modulemap
 
 sources=("${(@f)$(find "$repo/Mac" "$repo/Shared" "$repo/MacReceiver" -name '*.swift' \
@@ -38,7 +37,6 @@ if [[ $mode != --upstream ]]; then
   swift build --package-path "$repo/SkydiveKit" --scratch-path "$kit_build" --target SkydiveMac >/dev/null
   swift build --package-path "$repo/SkydiveKit" --scratch-path "$kit_build" --target SkydiveTrayUI >/dev/null
   swift build --package-path "$repo/SkydiveKit" --scratch-path "$kit_build" --target SkydivePhone >/dev/null
-  swift build --package-path "$repo/SkydiveKit" --scratch-path "$kit_build" --target SkydiveAgents >/dev/null
   extra=(-I "$(modules_of "$repo/SkydiveKit" "$kit_build")")
   # The iPhone host uses no UIKit, so it is checked here against the macOS
   # build of the shared receiver. The rest of iOS/ needs the iOS SDK (Xcode).
@@ -50,7 +48,7 @@ swiftc -typecheck \
   -target arm64-apple-macos14.0 -swift-version 6 \
   -sdk "$(xcrun --show-sdk-path --sdk macosx)" \
   -import-objc-header "$repo/Mac/OpenSidecarMac-Bridging-Header.h" \
-  -I "$pinned_modules" -F "$sparkle" -Xcc -fmodule-map-file="$boringssl" \
+  -I "$pinned_modules" -Xcc -fmodule-map-file="$boringssl" \
   "${extra[@]}" \
   "${sources[@]}"
 echo "OK"

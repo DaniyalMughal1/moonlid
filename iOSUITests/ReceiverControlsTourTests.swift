@@ -99,8 +99,9 @@ final class ReceiverControlsTourTests: XCTestCase {
         XCTAssertTrue(pane.waitForExistence(timeout: 5))
         let close = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "floatQuickClose-")).firstMatch
         XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(close.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(close.frame.height, 44)
+        // 44 pt; the corner's fractional offset leaves the reported size a rounding error short.
+        XCTAssertGreaterThanOrEqual(close.frame.width, 44 - 1e-6)
+        XCTAssertGreaterThanOrEqual(close.frame.height, 44 - 1e-6)
         snapshot("float-quick-close-idle")
         close.tap()
         XCTAssertEqual(close.label, "Confirm Close Floating Pane")
@@ -125,7 +126,7 @@ final class ReceiverControlsTourTests: XCTestCase {
     @MainActor
     func testTrayControlsAreAccessibilityButtons() {
         XCUIDevice.shared.orientation = .portrait
-        enterDemo()
+        enterDemo(fullTray: true)
         for label in ["Command", "Option", "Control", "Shift", "Escape", "Tab", "Toggle Dock", "Settings", "Return",
                       "Arrow Keys"] {
             XCTAssertTrue(app.buttons[label].firstMatch.exists, "\(label) is not exposed as a button")
@@ -191,7 +192,7 @@ final class ReceiverControlsTourTests: XCTestCase {
     @MainActor
     func testReturnSendsAPressWithKeyboardClosedAndOpen() {
         XCUIDevice.shared.orientation = .portrait
-        enterDemo()
+        enterDemo(fullTray: true)
         let sent = NSPredicate(format: "label BEGINSWITH 'Return' OR label == 'New line'")
         let trayReturn = app.buttons["Return"].firstMatch
         XCTAssertTrue(trayReturn.waitForExistence(timeout: 3))
@@ -343,7 +344,7 @@ final class ReceiverControlsTourTests: XCTestCase {
 
     @MainActor
     private func tour(prefix: String) {
-        enterDemo()
+        enterDemo(fullTray: true)
         snapshot("\(prefix)-01-surface")
 
         // Hold ⌘ until its palette opens, capture, then slide off and lift.
@@ -395,9 +396,12 @@ final class ReceiverControlsTourTests: XCTestCase {
 
     // MARK: Helpers
 
+    /// `fullTray`: start with Simple Controls off, for steps that use the modifiers, Return or
+    /// the Function Tray (a new phone starts with only the keyboard and Settings).
     @MainActor
-    private func enterDemo() {
+    private func enterDemo(fullTray: Bool = false) {
         app = XCUIApplication()
+        if fullTray { app.launchEnvironment["MEOW_UITEST_ADVANCED_CONTROLS"] = "1" }
         app.launch()
         sleep(2)
         if app.buttons["Close"].waitForExistence(timeout: 3) { app.buttons["Close"].tap() }

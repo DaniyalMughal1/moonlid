@@ -20,8 +20,17 @@ struct SetupGuideTests {
                             controlAllowed: false, agentChosen: false, agent: .manual,
                             voice: .init(loopbackInstalled: false, proofPassed: false, phoneAllowed: false))
         }
-        #expect(ids(fresh) == ["screen", "pair", "agent"])
+        #expect(ids(fresh) == ["screen", "pair"])
         #expect(!SetupGuide.isReady(SetupGuide.steps(fresh)))
+    }
+
+    @Test func theAgentChoiceComesAfterScreenRecordingAndNeverBlocks() {
+        let unchosen = facts { $0.agentChosen = false; $0.phoneConnected = false; $0.pairedPhones = 0 }
+        #expect(ids(unchosen) == ["pair", "agent"])
+        #expect(SetupGuide.steps(unchosen).first { $0.id == "agent" }?.optional == true)
+        #expect(!ids(facts { $0.agentChosen = false; $0.screenRecording = false }).contains("agent"))
+        // Once answered (Manual Desktop counts) it's never asked again.
+        #expect(!ids(facts { $0.agentChosen = true }).contains("agent"))
     }
 
     @Test func manualDesktopNeedsNoVoiceSteps() {

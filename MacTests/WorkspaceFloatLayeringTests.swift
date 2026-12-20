@@ -107,6 +107,49 @@ final class WorkspaceFloatLayeringTests: XCTestCase {
         XCTAssertNotNil(WorkspaceFloatLayering.closeTarget(onCornerOf: below, cornerRadius: 10, safe: safe, avoiding: []))
     }
 
+    /// An iPhone's default float (62% of a portrait screen, 38% of a landscape one): the title
+    /// pill leaves the close dot's corner free, so the dot shows without resizing first.
+    func testThePillLeavesRoomForTheCloseDotOnPhoneSizeFloats() {
+        for width in [249.0, 332.0, 200.0, 160.0] {
+            let content = CGRect(x: 76, y: 300, width: width, height: 180)
+            let pill = rect(WorkspaceFloatLayering.pillBounds(workspace(content)))
+            XCTAssertGreaterThanOrEqual(pill.width, 96, "\(width): still a usable pill")
+            let target = WorkspaceFloatLayering.closeTarget(onCornerOf: content, cornerRadius: 10, safe: nil, avoiding: [pill])
+            XCTAssertNotNil(target, "\(width) pt float: the pill \(pill) leaves the corner free")
+            XCTAssertGreaterThanOrEqual(pill.minX - (target?.maxX ?? .infinity), 4 - 1e-9, "\(width): a gap between them")
+        }
+        // Wide floats keep the widest pill (and their dot, as before).
+        let wide = WorkspaceRect(x: 0, y: 100, width: 600, height: 400)
+        XCTAssertEqual(WorkspaceFloatLayering.pillBounds(wide).width, 314, accuracy: 1e-9)
+        // Too narrow for both: the pill keeps its width; the dot steps aside (••• keeps Close).
+        let narrow = CGRect(x: 0, y: 100, width: 140, height: 120)
+        let narrowPill = rect(WorkspaceFloatLayering.pillBounds(workspace(narrow)))
+        XCTAssertEqual(narrowPill.width, 146, accuracy: 1e-9)
+        XCTAssertNil(WorkspaceFloatLayering.closeTarget(onCornerOf: narrow, cornerRadius: 10, safe: nil, avoiding: [narrowPill]))
+    }
+
+    /// A pill moved toward the corner (a landscape side's safe area) gets shorter from its leading
+    /// side instead of covering the dot, while that still leaves a usable pill.
+    func testAPillPushedTowardTheCornerShortensInstead() {
+        let content = CGRect(x: 533, y: 166, width: 317, height: 200)
+        let pushed = CGRect(x: 553, y: 151, width: 259, height: 30)
+        let shortened = WorkspaceFloatLayering.pill(pushed, leavingCloseOn: content)
+        XCTAssertEqual(shortened.maxX, pushed.maxX, accuracy: 1e-9, "keeps its trailing end")
+        XCTAssertNotNil(WorkspaceFloatLayering.closeTarget(onCornerOf: content, cornerRadius: 10, safe: nil, avoiding: [shortened]))
+        // Clear already: unchanged.
+        let clear = CGRect(x: 600, y: 151, width: 200, height: 30)
+        XCTAssertEqual(WorkspaceFloatLayering.pill(clear, leavingCloseOn: content), clear)
+        // Would leave less than a usable pill: unchanged, and the dot hides.
+        let tight = CGRect(x: 540, y: 151, width: 100, height: 30)
+        XCTAssertEqual(WorkspaceFloatLayering.pill(tight, leavingCloseOn: content), tight)
+    }
+
+    private func workspace(_ r: CGRect) -> WorkspaceRect {
+        WorkspaceRect(x: Double(r.minX), y: Double(r.minY), width: Double(r.width), height: Double(r.height))
+    }
+
+    private func rect(_ r: WorkspaceRect) -> CGRect { CGRect(x: r.x, y: r.y, width: r.width, height: r.height) }
+
     func testQuickCloseRequiresTwoTapsOnTheSameFloat() {
         var close = WorkspaceFloatQuickClose()
         XCTAssertFalse(close.tap("first", at: 1))

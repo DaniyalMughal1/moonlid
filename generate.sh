@@ -13,4 +13,13 @@ if [[ -z ${BUNDLE_ID_PREFIX:-} ]]; then
   echo "Set BUNDLE_ID_PREFIX in .env (for example com.yourname.moonlid)." >&2
   exit 1
 fi
+# Connect from Anywhere: the relay these builds use, if any (Relay/README.md).
+# Unset or empty = no relay; the apps work exactly as without the feature.
+#   echo "MOONLID_RELAY_URL=wss://relay.example.net" >> .env
+export MOONLID_RELAY_URL="${MOONLID_RELAY_URL:-}"
+# Agent alerts by push (optional; needs a paid team with Push Notifications):
+#   echo "MOONLID_ALERT_PUSH=1" >> .env
+#   echo "MOONLID_IOS_ENTITLEMENTS=iOS/AgentAlerts/Push.entitlements" >> .env
+export MOONLID_ALERT_PUSH="${MOONLID_ALERT_PUSH:-}"
+export MOONLID_IOS_ENTITLEMENTS="${MOONLID_IOS_ENTITLEMENTS:-}"
 exec xcodegen generate

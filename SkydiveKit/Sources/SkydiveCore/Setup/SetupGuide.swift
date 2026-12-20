@@ -101,9 +101,10 @@ public enum SetupGuide {
                                    optional: true))
             }
         }
-        if !f.agentChosen {
+        // After the basic permission, and optional: pairing and Manual Desktop never wait for it.
+        if !f.agentChosen && f.screenRecording {
             steps.append(.init(id: "agent", title: "Choose how you work",
-                               detail: "Manual Desktop needs no account or model. Skydive adds AirPods voice through ChatGPT's Skydive. Freefall is a local preview.",
+                               detail: "Skydive, Freefall, OpenDive or just your Mac. Pairing and using this Mac by hand don't need an agent, and choosing one starts nothing.",
                                action: .chooseAgent, optional: true))
         }
         if f.agent == .skydive {

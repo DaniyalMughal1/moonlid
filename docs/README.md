@@ -4,7 +4,7 @@ Start with [installation](../README.md#install-with-your-coding-agent) and [pair
 
 ## Guides
 
-- [Skydive, Freefall and voice setup](guides/SKYDIVE_SETUP.md)
+- [Skydive and voice setup](guides/SKYDIVE_SETUP.md)
 - [Connections and permissions](guides/SETUP.md)
 - [Using a MacBook with the lid closed](guides/CLOSED_LID.md)
 - [Receiver controls and gestures](guides/RECEIVER_CONTROLS.md)

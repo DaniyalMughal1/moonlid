@@ -1,9 +1,9 @@
 import CoreGraphics
 import ScreenCaptureKit
 
-/// The app's one source of ScreenCaptureKit shareable content: every session and the Privacy
-/// Shield share one request in flight to macOS's capture service, and reuse recent answers until
-/// a display or the shield's windows change (`CoalescingFetch` explains why).
+/// The app's one source of ScreenCaptureKit shareable content: every session shares one request
+/// in flight to macOS's capture service, and reuses recent answers until a display changes
+/// (`CoalescingFetch` explains why).
 enum ShareableContent {
     struct Box: @unchecked Sendable { let content: SCShareableContent }
     typealias Freshness = CoalescingFetch<Box>.Freshness

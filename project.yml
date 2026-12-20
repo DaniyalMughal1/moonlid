@@ -1,19 +1,12 @@
 name: MeowDisplay
 options:
   createIntermediateGroups: true
-# Swift Package Manager dependencies. Sparkle is the macOS apps' out-of-store
-# auto-update framework (issue #52): embedded open-source code + CLI tooling,
-# not a hosted service. Feed URLs and the EdDSA public key are set on the Mac
-# targets below.
+# Swift Package Manager dependencies. Moonlid has no updater: a new build is
+# installed by hand, so no MeowDisplay or OpenDisplay release can replace it.
 packages:
   # Exact versions, so a clean checkout builds against the same libraries the
   # release candidate was tested with (the resolved file lives in the
   # generated, untracked project). Raise them deliberately, then re-test.
-  Sparkle:
-    url: https://github.com/sparkle-project/Sparkle
-    # 2.9 is the first release that supports signed feeds
-    # (SURequireSignedFeed below).
-    exactVersion: "2.10.1"
   SwiftCertificates:
     url: https://github.com/apple/swift-certificates
     exactVersion: "1.21.1"
@@ -27,6 +20,13 @@ packages:
   # Skydive Remote: local package (availability, blackout, live speech, tray).
   SkydiveKit:
     path: SkydiveKit
+  # Moonlid: the agent picker (Skydive or just the Mac). No network dependencies.
+  AgentPicker:
+    path: Integrations/AgentPicker
+  # Connect from Anywhere: the relay client and wire format (Network.framework
+  # and CryptoKit only; the service in Relay/Server is never linked).
+  MoonlidRelayKit:
+    path: Relay/Kit
 schemes:
   OpenSidecarMac:
     build:
@@ -56,6 +56,11 @@ schemes:
     build:
       targets:
         OpenSidecarMacReceiver: all
+  # Optional Apple Watch companion: built on its own, never embedded in the iPhone app.
+  MoonlidWatch:
+    build:
+      targets:
+        MoonlidWatch: all
 # DEVELOPMENT_TEAM comes from the environment (see generate.sh / .env) so no
 # personal team ID lives in the repo. Unset = unsigned, fine for CI.
 settings:
@@ -71,6 +76,12 @@ settings:
     # MARKETING_VERSION from the release tag, CURRENT_PROJECT_VERSION from
     # the GitHub Actions run number (monotonic, keeps TestFlight builds unique).
     MARKETING_VERSION: "0.0.0"
+    # Connect from Anywhere: a private relay's wss:// base URL, or empty for
+    # none (the default; every existing route works exactly as before).
+    MOONLID_RELAY_URL: "${MOONLID_RELAY_URL}"
+    # Agent alerts by push (optional): "1" with a paid team whose App ID has
+    # Push Notifications. Empty (the default): alerts arrive while connected.
+    MOONLID_ALERT_PUSH: "${MOONLID_ALERT_PUSH}"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   OpenSidecarMac:
@@ -93,7 +104,6 @@ targets:
           - "*.xcstrings"
           - Assets.xcassets
     dependencies:
-      - package: Sparkle
       - package: SwiftCertificates
         product: X509
       - package: SwiftASN1
@@ -102,12 +112,26 @@ targets:
         product: SkydiveCore
       - package: SkydiveKit
         product: SkydiveMac
-      # Skydive Remote: agent selection, Freefall and owner-registered adapters.
-      - package: SkydiveKit
-        product: SkydiveAgents
+      # Moonlid: the agent picker on the Mac (the iPhone keeps its own selector).
+      - package: AgentPicker
+        product: AgentPickerCore
+      - package: AgentPicker
+        product: AgentPickerUI
+      - package: MoonlidRelayKit
+        product: MoonlidRelayClient
+      - package: MoonlidRelayKit
+        product: MoonlidRelayProtocol
       # Skydive Remote: the optional recovery helper (Mac/SkydiveRecoveryHelper.swift),
       # embedded next to the app's own executable and signed with it.
       - target: SkydiveRecoveryAgent
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
+      # Agent alerts: the hook helper an agent runs for each hook event
+      # (MacAgentHook/main.swift). Copied to the app's private folder only when
+      # the owner turns hooks on for an agent.
+      - target: MoonlidAgentHook
         embed: true
         codeSign: true
         copy:
@@ -140,12 +164,6 @@ targets:
           </plist>
           PLIST
           plutil -lint "$plist"
-      # Skydive Remote: Freefall's runtime (scripts/bundle-freefall.sh), copied into
-      # Resources/Freefall and signed with this build's identity, before Xcode signs the app.
-      - name: Embed Freefall
-        basedOnDependencyAnalysis: false
-        script: |
-          "${PROJECT_DIR}/scripts/embed-freefall.sh"
     info:
       path: Mac/Info.plist
       properties:
@@ -156,25 +174,18 @@ targets:
         LSUIElement: true
         NSLocalNetworkUsageDescription: Moonlid connects to your iPhone, iPad, Android device or other Mac over your Wi-Fi network.
         NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp", "_moonlid-mac._tcp"]
-        # Skydive Remote: speech for agents that take text is recognized on this Mac only.
-        NSSpeechRecognitionUsageDescription: When you hold to talk to an agent such as Freefall, your speech is turned into text on this Mac for you to review. Recognition stays on this Mac.
+        # Connect from Anywhere's relay (Relay/README.md). Empty: no relay, as before.
+        MoonlidRelayURL: "$(MOONLID_RELAY_URL)"
+        # Skydive Remote: Dictate's speech is recognized on this Mac only.
+        NSSpeechRecognitionUsageDescription: When you use Dictate text on your iPhone, your speech is turned into text on this Mac for you to review on the iPhone. Recognition stays on this Mac and nothing is kept.
         LSApplicationCategoryType: public.app-category.utilities
         # The receiver role keeps its own identity and pins (see
         # ReceiverRoleConfiguration / TrustStore.receiverRole).
         MeowDisplayReceiverRoleTrust: separate
-        # --- Sparkle auto-update ---
-        # Moonlid: no SUFeedURL and no SUPublicEDKey, and the updater is never
-        # started (AppDelegate.init), so no MeowDisplay or OpenDisplay build
-        # can ever be offered or accepted as an update to this fork.
-        SUEnableAutomaticChecks: false
-        # Check the EdDSA signature before extracting an update, and only
-        # accept an appcast/release notes signed with that key (a compromised
-        # feed host can't redirect users elsewhere). generate_appcast signs
-        # the feed when it sees these keys in the archived app.
-        SUVerifyUpdateBeforeExtraction: true
-        SURequireSignedFeed: true
     settings:
       base:
+        # Apple silicon only: no Intel slice.
+        ARCHS: arm64
         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac
         PRODUCT_NAME: Moonlid
         BUNDLE_DISPLAY_NAME: Moonlid
@@ -217,8 +228,25 @@ targets:
         product: SkydiveMac
     settings:
       base:
+        # Apple silicon only: no Intel slice.
+        ARCHS: arm64
         PRODUCT_NAME: SkydiveRecoveryAgent
         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac.recovery
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
+  MoonlidAgentHook:
+    type: tool
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - MacAgentHook
+      # Foundation only; shared with SkydiveCore so the helper and the app agree.
+      - path: SkydiveKit/Sources/SkydiveCore/Alerts/AgentHookPayload.swift
+    settings:
+      base:
+        ARCHS: arm64
+        PRODUCT_NAME: MoonlidAgentHook
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac.agenthook
         ENABLE_HARDENED_RUNTIME: YES
         SKIP_INSTALL: YES
   # The standalone receiver app (issues #82/#17/#241): a spare Mac as a
@@ -235,14 +263,16 @@ targets:
       - Shared
       - Mac/Log.swift
       - Mac/LogPolicies.swift
-      - Mac/CheckForUpdatesView.swift
       - Mac/NativeSearchField.swift
     dependencies:
-      - package: Sparkle
       - package: SwiftCertificates
         product: X509
       - package: SwiftASN1
         product: SwiftASN1
+      - package: MoonlidRelayKit
+        product: MoonlidRelayClient
+      - package: MoonlidRelayKit
+        product: MoonlidRelayProtocol
     info:
       path: MacReceiver/Info.plist
       properties:
@@ -252,14 +282,13 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSLocalNetworkUsageDescription: Moonlid Receiver advertises itself on the local network so another Mac can connect and use this Mac as a display.
         NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp", "_moonlid-mac._tcp"]
+        # Connect from Anywhere's relay (Relay/README.md). Empty: no relay, as before.
+        MoonlidRelayURL: "$(MOONLID_RELAY_URL)"
         LSApplicationCategoryType: public.app-category.utilities
-        # Sparkle: as the sender above, no feed, no key and an unstarted
-        # updater (OpenSidecarMacReceiverApp), so it never updates from upstream.
-        SUEnableAutomaticChecks: false
-        SUVerifyUpdateBeforeExtraction: true
-        SURequireSignedFeed: true
     settings:
       base:
+        # Apple silicon only: no Intel slice.
+        ARCHS: arm64
         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac.receiver
         PRODUCT_NAME: Moonlid Receiver
         BUNDLE_DISPLAY_NAME: Moonlid Receiver
@@ -374,10 +403,9 @@ targets:
       - Mac/StageManagerController.swift
       - Shared/KnownDeviceCleanup.swift
       - Shared/ScreenAwakePolicy.swift
-      - Mac/StageStripAccess.swift
       - Mac/LocalNetworkAccess.swift
       - Mac/DiscoveryBrowserStateLog.swift
-      - Mac/PrivacyShieldPolicy.swift
+      - Mac/QuitReason.swift
       - Mac/ConsentInputPolicy.swift
       - Mac/MacScreenLock.swift
       - Mac/WindowBrowserService.swift
@@ -393,6 +421,7 @@ targets:
       # Mac-side input revocation end to end (MacSenderInputRevocationTests):
       # the real MacSender and InputInjector, plus what MacSender links.
       - Mac/MacSender.swift
+      - Mac/MacSystemSleep.swift
       # Bounds for the display a receiver's hello describes (MacSender's hello handler).
       - Mac/PeerDisplayBounds.swift
       - Mac/MacLockPrivacy.swift
@@ -421,6 +450,12 @@ targets:
       - Shared/ReceiverSessionActions.swift
       - Shared/SessionCoverPolicy.swift
       - Shared/LockMacFlow.swift
+      - Shared/SleepMacFlow.swift
+      - Shared/MacSwitch.swift
+      - Shared/SiriSleepMac.swift
+      - Shared/WatchCompanion.swift
+      - Shared/AppLock.swift
+      - Shared/PasteToMac.swift
       - Shared/DisplayStabilityTracker.swift
       - Shared/AudioMediaFrame.swift
       - Shared/ReceiverFramePipeline.swift
@@ -437,6 +472,7 @@ targets:
       - Shared/RemoteFilesActions.swift
       - Shared/ClipboardClient.swift
       - Shared/RemoteTransferQueue.swift
+      - Shared/RemoteFileDrop.swift
       - Shared/ControlChunks.swift
       - Shared/AppMenu.swift
       - Shared/WorkspaceBrowse.swift
@@ -454,6 +490,8 @@ targets:
       - Shared/RemoteKnock.swift
       - Shared/RemoteKnockOutcomes.swift
       - Shared/RemoteRecoveryPolicy.swift
+      - Shared/ExhaustedRecoveryPolicy.swift
+      - Shared/ThumbMicPlacement.swift
       - Shared/TailnetEndpointFilter.swift
       - Shared/TailnetInterfaces.swift
       - Shared/RemoteEndpointsWire.swift
@@ -551,7 +589,26 @@ targets:
       - Shared/PerformanceLabRun.swift
       - Mac/PerformanceLabRunController.swift
       - Mac/PerformanceLabSynthetic.swift
+      # The menu bar's keep-awake menu (model, renderer, ticker) and its app/download watches.
+      - Mac/KeepAwakeMenu.swift
+      - Mac/KeepAwakeConditions.swift
+      # Connect from Anywhere: the relay route, enrollment and their policies.
+      - Shared/RelayAccess.swift
+      - Shared/RelayEnrollWire.swift
+      - Shared/RelayReceiverConnector.swift
+      - Shared/RecoveryTimeline.swift
+      - Mac/RelayGrantBroker.swift
     dependencies:
+      - package: MoonlidRelayKit
+        product: MoonlidRelayClient
+      - package: MoonlidRelayKit
+        product: MoonlidRelayProtocol
+      # One-hold Talk: its key table (SkydiveCore) must agree with the
+      # injector's HIDKeyUsage (Mac/InputRouting.swift).
+      - package: SkydiveKit
+        product: SkydiveCore
+      - package: AgentPicker
+        product: AgentPickerCore
       # Receiver Swift6-B1: TrustStore.swift (added above for
       # ReceiverUISinkTests' real StreamReceiver) needs the same
       # certificate/ASN.1 packages `OpenSidecarMac` links.
@@ -561,6 +618,8 @@ targets:
         product: SwiftASN1
     settings:
       base:
+        # Apple silicon only: no Intel slice.
+        ARCHS: arm64
         # A hostless test bundle: the sources under test are compiled straight
         # into it, so there is no app to inject into and nothing to load from.
         TEST_HOST: ""
@@ -593,10 +652,17 @@ targets:
         product: SkydivePhone
       - package: SkydiveKit
         product: SkydiveTrayUI
+      # Agent alerts: importing the owner's own alert sounds (AlertSoundLibrary).
+      - package: SkydiveKit
+        product: SkydiveAudioCodec
+      - package: MoonlidRelayKit
+        product: MoonlidRelayClient
+      - package: MoonlidRelayKit
+        product: MoonlidRelayProtocol
     info:
       path: iOS/Info.plist
       properties:
-        NSMicrophoneUsageDescription: Live speech sends what you say into the Mac's virtual microphone while you hold to talk or turn hands-free on. Nothing is recorded or kept.
+        NSMicrophoneUsageDescription: Talk sends what you say to your Mac only while you hold the mic button or turn hands-free on, into the Mac's virtual microphone or, with Dictate text, to be turned into text on the Mac for you to review. Nothing is recorded or kept.
         CFBundleDisplayName: Moonlid
         # Shown by some system UI (e.g. the menu bar when the iPad app runs on a Mac). Not an
         # identity: the bundle ID, executable (OpenSidecariOS), keychain and settings are unchanged.
@@ -617,7 +683,7 @@ targets:
         # Pro: the Mac cursor is drawn on the display's refresh (CursorPresentationPacer).
         CADisableMinimumFrameDurationOnPhone: true
         NSLocalNetworkUsageDescription: Moonlid advertises itself on the local network so your Mac can connect over Wi-Fi.
-        NSFaceIDUsageDescription: Moonlid asks for Face ID or your passcode to confirm that you want to trust a new device.
+        NSFaceIDUsageDescription: Moonlid asks for Face ID or your passcode to confirm that you want to trust a new device and, if you turn on App Lock, before it shows your Mac or switches to another one.
         # Save to Device: photos and videos from the Mac go to Photos (add only, never read).
         NSPhotoLibraryAddUsageDescription: Moonlid saves the photos and videos you copy from your Mac to your photo library.
         # Other saved files land in Files ▸ On My iPhone/iPad ▸ Moonlid ▸ Downloads.
@@ -629,6 +695,10 @@ targets:
         # has no cryptography. Revisit if the cryptography ever changes.
         ITSAppUsesNonExemptEncryption: false
         NSBonjourServices: ["_opensidecar._tcp", "_meowdisp-q._udp", "_opendisplay-pair._tcp", "_opendisplay-mac-pair._tcp", "_moonlid-mac._tcp"]
+        # Connect from Anywhere's relay (Relay/README.md). Empty: no relay, as before.
+        MoonlidRelayURL: "$(MOONLID_RELAY_URL)"
+        # Agent alerts by push: "1" only in a push-enabled build (see MOONLID_ALERT_PUSH).
+        MoonlidAlertPush: "$(MOONLID_ALERT_PUSH)"
         # "Audio, AirPlay, and Picture in Picture": required for the receiver's
         # Picture in Picture window to keep showing the stream in the background.
         UIBackgroundModes: [audio]
@@ -641,7 +711,27 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.ios
         TARGETED_DEVICE_FAMILY: "1,2"
+        # Empty unless MOONLID_IOS_ENTITLEMENTS=iOS/AgentAlerts/Push.entitlements (agent-alert push).
+        CODE_SIGN_ENTITLEMENTS: "${MOONLID_IOS_ENTITLEMENTS}"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  # Optional Apple Watch companion (Shared/WatchCompanion.swift). Its own scheme and not a
+  # dependency of OpenSidecariOS, so the default iPhone install and signing are unchanged.
+  MoonlidWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - WatchApp
+      - Shared/WatchCompanion.swift
+    info:
+      path: WatchApp/Info.plist
+      properties:
+        CFBundleDisplayName: Moonlid
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: ${BUNDLE_ID_PREFIX}.ios
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.ios.watchkitapp
   # Demo Mode smoke path for App Review (launch, Try the Demo, Settings, exit).
   OpenSidecariOSUITests:
     type: bundle.ui-testing

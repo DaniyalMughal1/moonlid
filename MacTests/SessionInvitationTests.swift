@@ -198,12 +198,8 @@ final class SessionInvitationTests: XCTestCase {
 
     // MARK: - Sender admission gate
 
-    func testLegacyReceiverNeedsNoInvitation() {
-        XCTAssertEqual(SessionAdmissionGate(receiverSupportsInvitations: false, needsSenderApproval: false).state, .admitted)
-    }
-
     func testReceiverAcceptAdmits() {
-        var gate = SessionAdmissionGate(receiverSupportsInvitations: true, needsSenderApproval: false)
+        var gate = SessionAdmissionGate(needsSenderApproval: false)
         XCTAssertEqual(gate.state, .waiting)
         XCTAssertNil(gate.progress, "no waiting UI before the receiver asks its user")
         gate.receiverResponded(.pending)
@@ -214,7 +210,7 @@ final class SessionInvitationTests: XCTestCase {
 
     func testReceiverRejectionRefusesAndLaterAcceptCannotRevive() {
         for result in [SessionInvitationResult.declined, .blocked, .cancelled] {
-            var gate = SessionAdmissionGate(receiverSupportsInvitations: true, needsSenderApproval: false)
+            var gate = SessionAdmissionGate(needsSenderApproval: false)
             gate.receiverResponded(result)
             gate.receiverResponded(.accepted)
             XCTAssertEqual(gate.state, .refused(result))
@@ -222,19 +218,19 @@ final class SessionInvitationTests: XCTestCase {
     }
 
     func testReceiverInitiatedRequestWaitsForSender() {
-        var gate = SessionAdmissionGate(receiverSupportsInvitations: true, needsSenderApproval: true)
+        var gate = SessionAdmissionGate(needsSenderApproval: true)
         gate.receiverResponded(.accepted)
         XCTAssertEqual(gate.progress, .waitingForSender)
         gate.senderDecided(accept: true)
         XCTAssertEqual(gate.state, .admitted)
 
-        var rejected = SessionAdmissionGate(receiverSupportsInvitations: false, needsSenderApproval: true)
+        var rejected = SessionAdmissionGate(needsSenderApproval: true)
         rejected.senderDecided(accept: false)
         XCTAssertEqual(rejected.state, .refused(.declined))
     }
 
     func testReceiverCancelWhileSenderDecides() {
-        var gate = SessionAdmissionGate(receiverSupportsInvitations: true, needsSenderApproval: true)
+        var gate = SessionAdmissionGate(needsSenderApproval: true)
         gate.receiverResponded(.accepted)
         gate.receiverResponded(.cancelled)
         gate.senderDecided(accept: true)
@@ -258,17 +254,6 @@ final class SessionInvitationTests: XCTestCase {
         XCTAssertFalse(admission.isContinuation(of: invitation, peerID: "mac"))
     }
 
-    func testLegacySenderAdmittedOnlyWhenBackgroundAttemptWouldBe() {
-        XCTAssertTrue(ReceiverSessionAdmission.admitsLegacySender(peerID: "mac", defaults: defaults))
-        IncomingSessionPolicyStore.setAutomaticallyAllow(false, role: .sender, defaults: defaults)
-        XCTAssertFalse(ReceiverSessionAdmission.admitsLegacySender(peerID: "mac", defaults: defaults))
-        IncomingSessionPolicyStore.setPolicy(.alwaysAllow, peerID: "mac", role: .sender, defaults: defaults)
-        XCTAssertTrue(ReceiverSessionAdmission.admitsLegacySender(peerID: "mac", defaults: defaults))
-        IncomingSessionPolicyStore.setAutomaticallyAllow(true, role: .sender, defaults: defaults)
-        IncomingSessionPolicyStore.setPolicy(.blocked, peerID: "mac", role: .sender, defaults: defaults)
-        XCTAssertFalse(ReceiverSessionAdmission.admitsLegacySender(peerID: "mac", defaults: defaults))
-    }
-
     // MARK: - Input stays separate
 
     func testEverySessionStartsWithInputOff() {
@@ -285,10 +270,6 @@ final class SessionInvitationTests: XCTestCase {
         let plan = SessionApprovalPlan.plan(for: SenderApprovalDecision.allowPermanently)
         if let policy = plan.persistPolicy { IncomingSessionPolicyStore.setPolicy(policy, peerID: "a", role: .sender, defaults: defaults) }
         XCTAssertEqual(ReceiverInputAuthorizationStore.policy(peerID: "a", defaults: defaults), .ask)
-    }
-
-    func testProtocolVersionAdvertisesInvitations() {
-        XCTAssertGreaterThanOrEqual(WireProtocol.version, WireProtocol.sessionInvitationWireVersion)
     }
 
     // MARK: - Receiver-requested mode
@@ -392,8 +373,7 @@ final class SessionInvitationTests: XCTestCase {
             existing: nil) else { return XCTFail("expected a start") }
         let planned = SessionStartPlanning.plan(continuation: nil, initiator: .receiver, userInitiated: true,
                                                 needsSenderApproval: needsApproval, mode: .extend)
-        var gate = SessionAdmissionGate(receiverSupportsInvitations: true,
-                                        needsSenderApproval: planned.needsSenderApproval)
+        var gate = SessionAdmissionGate(needsSenderApproval: planned.needsSenderApproval)
         gate.receiverResponded(.accepted)   // receiver's own-request correlation
         XCTAssertEqual(gate.state, .waiting)
         XCTAssertEqual(gate.progress, .waitingForSender)
@@ -403,15 +383,8 @@ final class SessionInvitationTests: XCTestCase {
         XCTAssertEqual(gate.state, .admitted)
     }
 
-    func testLegacyReceiverRequestStillWaitsForMacApproval() {
-        var gate = SessionAdmissionGate(receiverSupportsInvitations: false, needsSenderApproval: true)
-        XCTAssertEqual(gate.state, .waiting)
-        gate.senderDecided(accept: false)
-        XCTAssertEqual(gate.state, .refused(.declined))
-    }
-
     func testSenderInviteWaitsForReceiverPrompt() {
-        var gate = SessionAdmissionGate(receiverSupportsInvitations: true, needsSenderApproval: false)
+        var gate = SessionAdmissionGate(needsSenderApproval: false)
         gate.receiverResponded(.pending)
         XCTAssertNotEqual(gate.state, .admitted)
         gate.receiverResponded(.declined)
@@ -422,7 +395,7 @@ final class SessionInvitationTests: XCTestCase {
     func testAutomaticAttemptUnderManualPolicyIsNeverAdmitted() {
         let decision = IncomingSessionPolicy.resolve(peerPolicy: nil, automaticallyAllow: false, intent: .automatic)
         XCTAssertEqual(decision, .decline)
-        var gate = SessionAdmissionGate(receiverSupportsInvitations: true, needsSenderApproval: false)
+        var gate = SessionAdmissionGate(needsSenderApproval: false)
         gate.receiverResponded(.declined)
         XCTAssertEqual(gate.state, .refused(.declined))
     }

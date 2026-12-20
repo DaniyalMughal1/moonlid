@@ -219,16 +219,6 @@ final class KeyboardInputTests: XCTestCase {
         XCTAssertFalse(keyboardAllowed)
     }
 
-    // MARK: - Version gating (pv3 suppression / pv4 enablement)
-
-    func testKeyboardWireVersionGatesOnPeerProtocol() {
-        // Mirrors StreamReceiver.macSupportsKeyboardWire's exact expression
-        // (`macProtocolVersion >= WireProtocol.keyboardWireVersion`).
-        XCTAssertEqual(WireProtocol.keyboardWireVersion, 4)
-        XCTAssertFalse(3 >= WireProtocol.keyboardWireVersion)   // pv3 peer: no keyboard UI/messages
-        XCTAssertTrue(4 >= WireProtocol.keyboardWireVersion)    // pv4 peer: keyboard enabled
-    }
-
     // MARK: - Shared input gate (Allow Input / capture lifecycle)
 
     // Keyboard messages are gated by exactly the same `receiverInputIsAllowed()`

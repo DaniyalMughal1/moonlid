@@ -68,7 +68,7 @@ private struct ReceiverStreamingPage: View {
                 ReceiverCaption("The other Mac decides what is actually applied and reports it back. Automatic/Custom mode and the codec choice (Auto, H.264, HEVC) are set in Moonlid on that Mac.")
             }
 
-            if receiver.macProtocolVersion >= WireProtocol.maxFPSWireVersion {
+            if receiver.macSupported {
                 Section {
                     maxFPSControls
                 } header: {
@@ -179,9 +179,9 @@ struct ReceiverAudioSection: View {
                 Toggle("Audio", isOn: Binding(
                     get: { audioPreferred },
                     set: { audioPreferred = $0; controller.setAudioPreferred($0) }))
-                    .disabled(!receiver.connected || !receiver.macSupportsAudio)
+                    .disabled(!receiver.connected || !receiver.macSupported)
                 ReceiverCaption("Plays a copy of what the other Mac is playing. It keeps playing there too — this never changes that Mac's output device.")
-                if receiver.connected && !receiver.macSupportsAudio {
+                if receiver.connected && !receiver.macSupported {
                     ReceiverCaption("The other Mac's version of Moonlid doesn't support audio.")
                 }
             }

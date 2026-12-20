@@ -1311,12 +1311,39 @@ enum WorkspaceFloatLayering {
         WorkspaceRect(x: content.x, y: content.y - pillReach, width: content.width, height: content.height + pillReach)
     }
 
-    /// The narrowest title pill: a short title and its options button.
+    /// The floats' corner radius (the close dot sits on its arc).
+    static let cornerRadius = 10.0
+    /// The narrowest title pill drawn beside the close dot: its options button and a short title.
+    static let pillWidthBesideClose = 96.0
+    /// Space kept between the close dot's touch area and the title pill.
+    static let closePillGap = 4.0
 
     /// The title pill's largest extent for a float of `content` (it is never wider than this).
+    /// Centred on the top edge, it stops short of the close dot's touch area on the top-left
+    /// corner (and as far from the right corner) wherever that still leaves a usable pill
+    /// (`pillWidthBesideClose`): a long title truncates instead of hiding the dot. On a float too
+    /// narrow for both, the pill keeps its width and the dot steps aside (••• still has Close).
     static func pillBounds(_ content: WorkspaceRect) -> WorkspaceRect {
-        let w = max(min(content.width - 28, 280), 90) + 34
+        var w = max(min(content.width - 28, 280), 90) + 34
+        let room = content.width - 2 * closeReach
+        if room >= pillWidthBesideClose { w = min(w, room) }
         return WorkspaceRect(x: content.midX - w / 2, y: content.y - pillHeight / 2, width: w, height: pillHeight)
+    }
+
+    /// How far in from a float's left edge the close dot's touch area reaches, plus the gap.
+    static var closeReach: Double {
+        cornerRadius * (1 - 0.5.squareRoot()) + closeTargetSize.width / 2 + closePillGap
+    }
+
+    /// `pill` as placed (moved in from a notch, the Dynamic Island or a rail) narrowed from its
+    /// leading side to clear the close dot's corner on `content`, when a usable pill
+    /// (`pillWidthBesideClose`) is left; otherwise `pill` unchanged, and the dot steps aside.
+    static func pill(_ pill: CGRect, leavingCloseOn content: CGRect) -> CGRect {
+        let limit = content.minX + CGFloat(closeReach)
+        guard pill.minX < limit, pill.maxX > limit, content.width >= closeTargetSize.width + 64 else { return pill }
+        let width = pill.maxX - limit
+        guard width >= CGFloat(pillWidthBesideClose) else { return pill }
+        return CGRect(x: limit, y: pill.minY, width: width, height: pill.height)
     }
 
     /// For each float (back to front), what the floats in front of it cover.
@@ -1339,15 +1366,19 @@ enum WorkspaceFloatLayering {
 
     static func closeTarget(onCornerOf content: CGRect, cornerRadius: CGFloat, safe: CGRect?,
                             avoiding obstacles: [CGRect]) -> CGRect? {
-        let inset = cornerRadius * (1 - 0.5.squareRoot())
-        let center = CGPoint(x: content.minX + inset, y: content.minY + inset)
-        let size = closeTargetSize
-        let target = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
-                            width: size.width, height: size.height)
-        let dot = CGRect(x: center.x - 12, y: center.y - 12, width: 24, height: 24)
-        guard content.width >= size.width + 64, safe?.contains(dot) != false,
+        let target = closeTargetRect(onCornerOf: content, cornerRadius: cornerRadius)
+        let dot = target.insetBy(dx: (target.width - 24) / 2, dy: (target.height - 24) / 2)
+        guard content.width >= closeTargetSize.width + 64, safe?.contains(dot) != false,
               !obstacles.contains(where: { $0.intersects(target) }) else { return nil }
         return target
+    }
+
+    /// Where the close dot's touch area would be on `content`'s top-left corner, shown or not.
+    static func closeTargetRect(onCornerOf content: CGRect, cornerRadius: CGFloat) -> CGRect {
+        let inset = cornerRadius * (1 - 0.5.squareRoot())
+        let size = closeTargetSize
+        return CGRect(x: content.minX + inset - size.width / 2, y: content.minY + inset - size.height / 2,
+                      width: size.width, height: size.height)
     }
 
     /// The parts of a straight strip (a divider's touch area) that no float covers, each at least

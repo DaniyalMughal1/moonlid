@@ -193,6 +193,8 @@ final class AdaptiveLayoutTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["MEOW_UITEST_RECEIVER_CHROME"] = "1"
         app.launchEnvironment["MEOW_UITEST_RECEIVER_ROOMY"] = "1"
+        // It compares Settings with ⌘ in the tray, which Simple Controls hides.
+        app.launchEnvironment["MEOW_UITEST_ADVANCED_CONTROLS"] = "1"
         app.launch()
         defer { app.terminate() }
         let menu = app.buttons["receiverChromeFixtureMenu"]
@@ -278,6 +280,8 @@ final class AdaptiveLayoutTests: XCTestCase {
         XCUIDevice.shared.orientation = orientation
         let app = XCUIApplication()
         app.launchEnvironment["MEOW_UITEST_RECEIVER_CHROME"] = "1"
+        // The frames below include the modifiers and the Function Tray, which Simple Controls hides.
+        app.launchEnvironment["MEOW_UITEST_ADVANCED_CONTROLS"] = "1"
         app.launch()
         defer { app.terminate() }
         let menu = app.buttons["receiverChromeFixtureMenu"]
@@ -581,8 +585,18 @@ final class AdaptiveLayoutTests: XCTestCase {
     private func openControlsPage(_ app: XCUIApplication) {
         guard !app.navigationBars["Controls"].exists else { return }
         let controls = app.buttons["Controls"].firstMatch
+        // On a short window the Simple Controls row pushes the categories below the fold, and a
+        // row out of view isn't in the accessibility tree yet: scroll to it before looking.
+        // It must also end above the bottom bars (search, the demo banner), which take a tap there.
+        _ = controls.waitForExistence(timeout: 2)
+        func reachable() -> Bool {
+            controls.exists && controls.isHittable && controls.frame.maxY < app.frame.minY + app.frame.height * 0.65
+        }
+        let sidebar = app.collectionViews["Sidebar"].exists
+        for _ in 0..<6 where !reachable() && !sidebar {
+            dragSettingsPageUp(app)
+        }
         XCTAssertTrue(controls.waitForExistence(timeout: 5))
-        for _ in 0..<4 where !controls.isHittable && !app.collectionViews["Sidebar"].exists { app.swipeUp(velocity: .slow) }
         if controls.isHittable {
             controls.tap()
         } else {
@@ -590,20 +604,59 @@ final class AdaptiveLayoutTests: XCTestCase {
             controls.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
         XCTAssertTrue(app.navigationBars["Controls"].waitForExistence(timeout: 5))
+        if !sidebar {
+            // The push has finished (its first page is gone) before anything scrolls the new one.
+            XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 3), "the push to Controls finished")
+        }
     }
 
     /// Whether the open Controls page has a setting (by accessibility identifier or label),
     /// scrolling the whole page: rows below the fold are not in the accessibility tree until
     /// they are near the screen. Segmented pickers show no label, so they are found by their
-    /// identifier. Only scrolls up, so a sheet is never dragged away by it.
+    /// identifier. Looks after every step, which is shorter than the visible part of the page,
+    /// so a row can't pass unseen; stops at the end of the page, where a step no longer moves
+    /// its rows. Only scrolls up, so a sheet is never dragged away by it.
     @MainActor
     private func controlsPageHas(_ app: XCUIApplication, _ label: String) -> Bool {
         let target = app.descendants(matching: .any)[label].firstMatch
-        for _ in 0..<10 {
+        var rows: [CGRect]?
+        for _ in 0..<60 {
             if target.exists { return true }
-            app.swipeUp(velocity: .fast)
+            let now = settingsPageRows(app)
+            if now == rows { return false }
+            rows = now
+            dragSettingsPageUp(app)
         }
         return target.exists
+    }
+
+    /// Where the open Settings page's loaded rows are: unchanged by a drag only at the end of it.
+    @MainActor
+    private func settingsPageRows(_ app: XCUIApplication) -> [CGRect] {
+        let page = settingsPage(app)
+        return (try? page.snapshot())?.children.map(\.frame) ?? []
+    }
+
+    @MainActor
+    private func settingsPage(_ app: XCUIApplication) -> XCUIElement {
+        app.collectionViews.allElementsBoundByIndex.last { !$0.frame.isEmpty } ?? app.collectionViews.firstMatch
+    }
+
+    /// One short, slow drag up the open Settings page (a fifth of its height), held at the end.
+    /// A fast drag flings the list on past its end point, carrying a row past unseen between
+    /// two looks. It runs down the rows' leading padding: a slow drag that starts on a segmented
+    /// picker (Hold Response) moves the picker instead of the page, and the page's own edge
+    /// beside the Dynamic Island in landscape doesn't scroll it. A swipe from the window's
+    /// middle doesn't scroll a sheet's list on a landscape phone.
+    @MainActor
+    private func dragSettingsPageUp(_ app: XCUIApplication) {
+        let page = settingsPage(app)
+        let row = page.cells.firstMatch
+        let x = row.exists ? row.frame.minX + 6 : page.frame.minX + max(8, page.frame.width * 0.12)
+        let screen = app.coordinate(withNormalizedOffset: .zero)
+        let from = screen.withOffset(CGVector(dx: x, dy: page.frame.minY + page.frame.height * 0.6))
+        let to = screen.withOffset(CGVector(dx: x, dy: page.frame.minY + page.frame.height * 0.4))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
     }
 
     @MainActor
@@ -883,6 +936,11 @@ final class AdaptiveLayoutTests: XCTestCase {
         assertControlsAvoidFold(app, band: band, "after Settings and rotation (rotated: \(rotated))")
         keep(app, "fold-controls-after-settings-rotated-\(rotated)")
         XCUIDevice.shared.orientation = .portrait
+        // UIKit drops every touch while the window turns, and XCTest's idle check can come before
+        // that turn starts: it then reads Exit Demo mid-turn and taps there, and the tap is lost.
+        // The window is at rest once it is back at its portrait size.
+        XCTAssertTrue(waitUntil { app.receiverWindow.frame.size == before.size },
+                      "the window settles back in portrait (\(app.receiverWindow.frame), was \(before))")
         app.buttons["Exit Demo"].tap()
         XCTAssertTrue(app.buttons["exploreDemo"].waitForExistence(timeout: 5))
     }

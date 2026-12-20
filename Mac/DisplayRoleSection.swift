@@ -155,24 +155,3 @@ private struct DisplayRoleCaption: View {
             .foregroundStyle(.secondary)
     }
 }
-
-/// The same switch in the menu bar's quick view.
-struct DisplayRoleMenuToggle: View {
-    @ObservedObject var controller: SenderController
-    @ObservedObject private var receiver = ReceiverController.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Toggle("Use This Mac as a Display", isOn: Binding(
-                get: { controller.receiverModeEnabled },
-                set: { controller.setReceiverModeEnabled($0) }))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-            if controller.receiverModeEnabled {
-                Text(receiver.statusTitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-}

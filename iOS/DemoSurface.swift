@@ -876,6 +876,9 @@ private struct DemoHintChip: View {
             .environment(\.colorScheme, .dark)
             .foregroundStyle(.white)
             .padding(.horizontal, 16)
+            // A note, not a control: touches reach what it briefly covers (on an iPhone Duo in
+            // landscape, the calculator's Close button sits under it).
+            .allowsHitTesting(false)
     }
 }
 

@@ -5,10 +5,14 @@ import Foundation
 public enum DurationChoice: Codable, Equatable, Hashable, Sendable {
     /// No expiry, no recurring confirmation, no hidden cap, no renewal.
     case untilStopped
-    /// A timed hold. Presets are 15, 30 and 60; anything else is Custom.
+    /// A timed hold. Presets are the menu's minutes and hours; anything else is Custom.
     case minutes(Int)
 
-    public static let presets: [DurationChoice] = [.untilStopped, .minutes(15), .minutes(30), .minutes(60)]
+    /// The menu bar's Minutes and Hours submenus, and Settings' duration choices: one list.
+    public static let minutePresets = [5, 10, 15, 30, 45]
+    public static let hourPresets = [1, 2, 4, 8, 12]
+    public static let presets: [DurationChoice] = [.untilStopped] + minutePresets.map { .minutes($0) }
+        + hourPresets.map { .minutes($0 * 60) }
     public static let customRange = 1...(24 * 60)
 
     public var isPreset: Bool { Self.presets.contains(self) }
@@ -16,7 +20,7 @@ public enum DurationChoice: Codable, Equatable, Hashable, Sendable {
     public var label: String {
         switch self {
         case .untilStopped: "Until I turn it off (∞)"
-        case .minutes(let m) where m % 60 == 0 && m >= 120: "\(m / 60) h"
+        case .minutes(let m) where m % 60 == 0 && m >= 60: "\(m / 60) h"
         case .minutes(let m): "\(m) min"
         }
     }
@@ -90,6 +94,8 @@ public enum AvailabilityEndReason: Codable, Equatable, Hashable, Sendable {
     case hostQuit
     case safety(SafetyStop)
     case staleAfterRestart
+    /// The session's condition ended it: the app quit, the download finished or stopped.
+    case conditionEnded(String)
 
     public var message: String {
         switch self {
@@ -99,6 +105,7 @@ public enum AvailabilityEndReason: Codable, Equatable, Hashable, Sendable {
         case .hostQuit: "App quit"
         case .safety(let stop): stop.message
         case .staleAfterRestart: "Ended by a restart"
+        case .conditionEnded(let why): why
         }
     }
 }
@@ -148,14 +155,21 @@ public struct AvailabilityRecord: Codable, Equatable, Sendable {
     public var since: Date
     public var deadline: Date?
     public var bootSessionID: String
+    /// What else ends it (an app instance, a download). Absent from records older builds wrote.
+    public var condition: SessionCondition?
+    /// Where it was started, when known.
+    public var trigger: SessionTrigger?
 
-    public init(sessionID: UUID, generation: UInt64, mode: Mode, since: Date, deadline: Date?, bootSessionID: String) {
+    public init(sessionID: UUID, generation: UInt64, mode: Mode, since: Date, deadline: Date?, bootSessionID: String,
+                condition: SessionCondition? = nil, trigger: SessionTrigger? = nil) {
         self.sessionID = sessionID
         self.generation = generation
         self.mode = mode
         self.since = since
         self.deadline = deadline
         self.bootSessionID = bootSessionID
+        self.condition = condition
+        self.trigger = trigger
     }
 
     public enum ValidationError: Error, Equatable, Sendable, CustomStringConvertible {
@@ -188,9 +202,23 @@ public struct AvailabilityRecord: Codable, Equatable, Sendable {
 public struct AvailabilityPreferences: Codable, Equatable, Sendable {
     public var lastChoice: DurationChoice
     public var power: PowerPolicy
+    /// Allow Display Sleep (the default, as the idle-sleep hold alone always allowed). Off, a
+    /// session also keeps the display awake with its own assertion.
+    public var allowDisplaySleep: Bool
 
-    public init(lastChoice: DurationChoice = .untilStopped, power: PowerPolicy = .init()) {
+    public init(lastChoice: DurationChoice = .untilStopped, power: PowerPolicy = .init(), allowDisplaySleep: Bool = true) {
         self.lastChoice = lastChoice
         self.power = power
+        self.allowDisplaySleep = allowDisplaySleep
+    }
+
+    private enum CodingKeys: String, CodingKey { case lastChoice, power, allowDisplaySleep }
+
+    /// Preferences saved before Allow Display Sleep existed keep it on.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        lastChoice = try c.decode(DurationChoice.self, forKey: .lastChoice)
+        power = try c.decode(PowerPolicy.self, forKey: .power)
+        allowDisplaySleep = try c.decodeIfPresent(Bool.self, forKey: .allowDisplaySleep) ?? true
     }
 }

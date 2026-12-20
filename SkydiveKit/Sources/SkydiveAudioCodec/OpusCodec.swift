@@ -135,6 +135,16 @@ public final class FrameAccumulator {
         converter?.reset()
     }
 
+    /// The samples left over that don't fill a frame, padded with silence to one frame
+    /// (nil when nothing is left). Clears them.
+    public func flush() -> [Float]? {
+        guard !pending.isEmpty else { return nil }
+        var frame = pending
+        pending.removeAll(keepingCapacity: true)
+        frame.append(contentsOf: repeatElement(Float(0), count: max(0, OpusFormat.frameSamples - frame.count)))
+        return Array(frame.prefix(OpusFormat.frameSamples))
+    }
+
     /// Appends a captured buffer and returns any complete frames.
     public func append(_ buffer: AVAudioPCMBuffer) throws -> [[Float]] {
         let mono = try toMono48k(buffer)

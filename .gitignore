@@ -6,6 +6,7 @@ DerivedData/
 MeowDisplay.xcodeproj/
 Mac/Info.plist
 iOS/Info.plist
+WatchApp/Info.plist
 
 # Xcode user state
 xcuserdata/
@@ -44,3 +45,10 @@ MacTests/CatModeTests.swift.plist
 press.html
 press-kit/*.zip
 press-kit/Previews/
+
+# Relay packages: build with --scratch-path outside the repo; never commit build state.
+Relay/**/.build/
+Relay/**/.swiftpm/
+
+# A library package: the apps and the service pin their own dependencies.
+Relay/Kit/Package.resolved

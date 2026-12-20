@@ -27,8 +27,8 @@
 #   - copies Moonlid.app into /Applications, replacing only a Moonlid.app
 #     that has this checkout's bundle ID;
 #   - installs and opens the iPhone app with Xcode's devicectl.
-# It never uses sudo, never installs other software (XcodeGen, BlackHole,
-# Ollama, models) and never changes system settings. It prints how, and you
+# It never uses sudo, never installs other software (XcodeGen, BlackHole)
+# and never changes system settings. It prints how, and you
 # decide. Run it again at any time: every step checks first, an up-to-date
 # Mac app isn't replaced, and an interrupted run leaves nothing half-installed.
 set -euo pipefail
@@ -110,7 +110,7 @@ detect() {
   step "This Mac"
   local macos=$(sw_vers -productVersion)
   if version_ge "$macos" "$min_macos"; then ok "macOS $macos (Moonlid builds for $min_macos and later; tested on 27.0)"; else miss "macOS $macos is older than $min_macos"; fi
-  [[ $(uname -m) == arm64 ]] && ok "Apple silicon" || opt "Intel Mac: the apps may build, but Moonlid is only tested on Apple silicon, and Freefall's bundled runtime is Apple silicon only"
+  [[ $(uname -m) == arm64 ]] && ok "Apple silicon" || miss "Intel Mac: Moonlid builds for Apple silicon only"
   local batt=$(pmset -g batt | head -1)
   [[ $batt == *"AC Power"* ]] && ok "On power" || opt "On battery. Moonlid's lid-closed availability runs on power by default"
   local cache_parent=$cache; while [[ ! -d $cache_parent ]]; do cache_parent=${cache_parent:h}; done
@@ -213,12 +213,6 @@ detect() {
   [[ -d /Applications/ChatGPT.app ]] && ok "ChatGPT app (for OpenAI's Skydive agent)" || opt "ChatGPT app not found (needed only for the Skydive agent)"
   if [[ -d /Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver ]] || system_profiler SPAudioDataType 2>/dev/null | grep -q "BlackHole 2ch"; then ok "BlackHole 2ch (live speech from the iPhone into Skydive)"
   else opt "BlackHole 2ch not found (needed only to speak to Skydive from the iPhone; https://existential.audio/blackhole/ — install it yourself)"; fi
-  if command -v ollama >/dev/null || [[ -d /Applications/Ollama.app ]]; then
-    if curl -s -m 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1; then ok "Ollama is running on this Mac (local models for Freefall)"
-    else opt "Ollama is installed but not running"; fi
-  else opt "Ollama not found (needed only for the local Freefall agent; https://ollama.com)"; fi
-  local ff=${SKYDIVE_FREEFALL_BUNDLE:-$HOME/Library/Caches/SkydiveRemote/freefall-bundle}/Freefall
-  [[ -x $ff/python/bin/python3 ]] && ok "Freefall runtime is built and will be bundled into the Mac app" || opt "Freefall runtime not built: the Mac app builds without it, and Freefall shows as unavailable (see scripts/bundle-freefall.sh)"
 }
 
 # ---------- actions ----------
@@ -388,6 +382,6 @@ case $mode in
       else install_phone; fi
     fi
     step "Done"
-    info "Stop an agent from the phone's Stop button or the Mac's menu bar. Uninstall: scripts/install.sh --uninstall"
+    info "To interrupt Skydive, use Stop on Screen in the iPhone's tray. Uninstall: scripts/install.sh --uninstall"
     ;;
 esac

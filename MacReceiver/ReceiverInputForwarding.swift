@@ -126,7 +126,6 @@ enum ReceiverInputCommand: Equatable {
     case keyUp(usage: Int, modifiers: [String])
     case modifierDown(ControlModifier)
     case modifierUp(ControlModifier)
-    case gesture(NativeAppGestureKind, NativeAppGesturePhase, delta: Double)
     /// `keyboard` `cancel`: the sending Mac releases everything it holds for
     /// this session. Sent after the explicit releases, as a safety net.
     case cancelAll
@@ -177,7 +176,6 @@ struct ReceiverInputForwarder {
     private(set) var heldKeys: [Int: [String]] = [:]
     private(set) var heldModifiers: Set<ControlModifier> = []
     private(set) var heldButton: (button: PointerButton, clickCount: Int)?
-    private var activeGestures: Set<NativeAppGestureKind> = []
     private var lastMove: CGPoint?
 
     var isForwarding: Bool { connected && inputSupported && grant == .allowed && windowIsKey && !paused }
@@ -195,7 +193,7 @@ struct ReceiverInputForwarder {
         }
     }
 
-    var holdsInput: Bool { !heldKeys.isEmpty || !heldModifiers.isEmpty || heldButton != nil || !activeGestures.isEmpty }
+    var holdsInput: Bool { !heldKeys.isEmpty || !heldModifiers.isEmpty || heldButton != nil }
 
     // MARK: Session and focus
 
@@ -311,21 +309,6 @@ struct ReceiverInputForwarder {
         return [.scroll(dx: dxPoints * videoPixelsPerPoint, dy: dyPoints * videoPixelsPerPoint)]
     }
 
-    /// Trackpad pinch/rotate, as the existing `nativeAppGesture` lifecycle.
-    mutating func gesture(_ kind: NativeAppGestureKind, phase: NativeAppGesturePhase,
-                          delta: Double) -> [ReceiverInputCommand] {
-        switch phase {
-        case .began:
-            guard isForwarding, !activeGestures.contains(kind) else { return [] }
-            activeGestures.insert(kind)
-        case .changed:
-            guard isForwarding, activeGestures.contains(kind) else { return [] }
-        case .ended, .cancelled:
-            guard activeGestures.remove(kind) != nil else { return [] }
-        }
-        return [.gesture(kind, phase, delta: delta)]
-    }
-
     // MARK: Keyboard
 
     /// A key press. Returns `nil` when the event is NOT for the sending Mac
@@ -392,9 +375,6 @@ struct ReceiverInputForwarder {
             return []
         }
         var commands: [ReceiverInputCommand] = []
-        for kind in NativeAppGestureKind.allCases where activeGestures.contains(kind) {
-            commands.append(.gesture(kind, .cancelled, delta: 0))
-        }
         if let held = heldButton {
             commands.append(.pointerUp(held.button, clickCount: held.clickCount))
         }
@@ -413,7 +393,6 @@ struct ReceiverInputForwarder {
         heldKeys = [:]
         heldModifiers = []
         heldButton = nil
-        activeGestures = []
         lastMove = nil
     }
 }

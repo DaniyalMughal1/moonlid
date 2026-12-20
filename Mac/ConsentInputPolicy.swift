@@ -17,8 +17,13 @@ enum ConsentInputPolicy {
     /// (`CGEvent.eventSourceUnixProcessID`), nil when no event is being handled.
     static func acceptsGrant(sourcePID: Int64?) -> Bool {
         guard let sourcePID else { return true }
-        return PrivacyShieldPolicy.isPhysical(sourcePID: sourcePID)
+        return isPhysical(sourcePID: sourcePID)
     }
+
+    /// Hardware input carries no posting process; anything posted by a process (MeowDisplay's
+    /// remote input, other apps' synthetic events) has its pid. Only hardware counts as someone
+    /// at the Mac.
+    static func isPhysical(sourcePID: Int64) -> Bool { sourcePID == 0 }
 }
 
 

@@ -30,7 +30,6 @@
 # Other options:
 #   --version X.Y.Z        instead of version.txt
 #   --build-number N       instead of the commit count
-#   --no-freefall          leave the optional Freefall runtime out
 #   --out DIR              where the disk image goes (default: $ROOT/out)
 #   --log-dir DIR          build logs and records (default: $ROOT/logs)
 #   --no-background        don't run xcodebuild at background priority
@@ -51,7 +50,7 @@ set -euo pipefail
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 DRY_RUN=0 IDENTITY="" PROFILE="" NOTARIZE=0 KEYCHAIN_PROFILE="" VERSION_OVERRIDE="" BUILD_OVERRIDE=""
-WITH_FREEFALL=1 OUT_DIR="" LOG_DIR="" REUSE=0
+OUT_DIR="" LOG_DIR="" REUSE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
@@ -61,7 +60,6 @@ while [ $# -gt 0 ]; do
     --keychain-profile) shift; KEYCHAIN_PROFILE="${1:-}" ;;
     --version) shift; VERSION_OVERRIDE="${1:-}" ;;
     --build-number) shift; BUILD_OVERRIDE="${1:-}" ;;
-    --no-freefall) WITH_FREEFALL=0 ;;
     --out) shift; OUT_DIR="${1:-}" ;;
     --log-dir) shift; LOG_DIR="${1:-}" ;;
     --no-background) RELEASE_BACKGROUND=0 ;;
@@ -126,14 +124,6 @@ FREE="$(free_gb "$ROOT")"
 [ "$FREE" -ge 6 ] || die "only ${FREE} GB free; a release build needs about 6 GB"
 ok "${FREE} GB free"
 
-FREEFALL_SRC="${SKYDIVE_FREEFALL_BUNDLE:-$HOME/Library/Caches/SkydiveRemote/freefall-bundle}"
-if [ "$WITH_FREEFALL" = 1 ] && [ -x "$FREEFALL_SRC/Freefall/python/bin/python3" ] && [ -x "$FREEFALL_SRC/Freefall/freefall-client" ]; then
-  FREEFALL=included; ok "Freefall runtime: $(printf '%s' "$FREEFALL_SRC" | scrub_home)"
-else
-  FREEFALL=omitted; FREEFALL_SRC="$ROOT/no-freefall"
-  note "Freefall runtime: left out (it's optional; Moonlid shows Freefall as unavailable)"
-fi
-
 if [ -n "$IDENTITY" ]; then
   if signing_identities | grep -Fxq "$IDENTITY"; then
     ok "signing identity present: Developer ID Application"
@@ -175,7 +165,7 @@ mkdir -p "$PKGS"
 PREFIX_MAPS=()
 while IFS= read -r s; do PREFIX_MAPS+=("$s"); done < <(prefix_map_settings)
 set +e
-( cd "$SRC" && SKYDIVE_FREEFALL_BUNDLE="$FREEFALL_SRC" bg xcodebuild archive \
+( cd "$SRC" && bg xcodebuild archive \
     -project MeowDisplay.xcodeproj -scheme OpenSidecarMac -configuration Release \
     -destination 'generic/platform=macOS' -archivePath "$ARCHIVE" \
     -derivedDataPath "$DD" -clonedSourcePackagesDirPath "$PKGS" -allowProvisioningUpdates \
@@ -196,11 +186,8 @@ BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Conten
 GOT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 GOT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
 [ "$GOT_VERSION" = "$MARKETING_VERSION" ] && [ "$GOT_BUILD" = "$BUILD_NUMBER" ] || die "the app says $GOT_VERSION ($GOT_BUILD), expected $MARKETING_VERSION ($BUILD_NUMBER)"
-if [ "$REUSE" = 1 ]; then
-  if [ -d "$APP/Contents/Resources/Freefall" ]; then FREEFALL=included; else FREEFALL=omitted; fi
-elif [ "$FREEFALL" = included ]; then [ -x "$APP/Contents/Resources/Freefall/python/bin/python3" ] || die "Freefall was available but isn't in the app"; fi
 codesign --verify --deep --strict "$APP" || die "the archived app's signature doesn't verify"
-ok "$BUNDLE_ID $GOT_VERSION ($GOT_BUILD), Freefall $FREEFALL"
+ok "$BUNDLE_ID $GOT_VERSION ($GOT_BUILD)"
 
 # ---------- staging ----------
 step "Staging the disk image contents"
@@ -239,11 +226,6 @@ while [ "$i" -lt "$NPINS" ]; do
   i=$((i + 1))
 done
 
-FREEFALL_PIN=""
-if [ "$FREEFALL" = included ] && [ -f "$APP/Contents/Resources/Freefall/SKYDIVE_BUNDLE.json" ]; then
-  FREEFALL_PIN="$(sed -n 's/.*"freefall_commit": *"\([0-9a-f]\{40\}\)".*/\1/p' "$APP/Contents/Resources/Freefall/SKYDIVE_BUNDLE.json")"
-fi
-
 {
   printf 'Moonlid %s (build %s): where to get the exact source of this build\n\n' "$MARKETING_VERSION" "$BUILD_NUMBER"
   printf 'Moonlid is free software under the GNU General Public License v3.0\n'
@@ -256,16 +238,9 @@ fi
   printf '  cd moonlid && git checkout %s\n\n' "$COMMIT"
   printf 'The scripts that built this image are in that commit:\n'
   printf '  scripts/release/build-mac-dmg.sh (this disk image), project.yml and\n'
-  printf '  generate.sh (the Xcode project), scripts/bundle-freefall.sh and\n'
-  printf '  scripts/embed-freefall.sh (the optional Freefall runtime).\n'
+  printf '  generate.sh (the Xcode project).\n'
   printf '\nThe Swift packages it was compiled with, at exact revisions, are listed in\n'
   printf 'Licenses/PACKAGES.txt (they are fetched from those public repositories).\n'
-  if [ -n "$FREEFALL_PIN" ]; then
-    printf '\nThe bundled Freefall runtime (MIT; not part of the GPL-covered work) was\n'
-    printf 'built from https://github.com/walidboulanouar/freefall at commit\n'
-    printf '%s with its own packager. Every Python package in it and its\n' "$FREEFALL_PIN"
-    printf 'SHA-256 is listed in Moonlid.app/Contents/Resources/Freefall/manifest.json.\n'
-  fi
   printf '\nIf the link above stops working, ask the distributor of this image for the\n'
   printf 'source (GPL-3.0 section 6).\n'
 } > "$STAGE/SOURCE.txt"
@@ -317,7 +292,6 @@ fi
   printf 'sdk=%s\n' "$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' "$APP/Contents/Info.plist" 2>/dev/null || echo unknown)"
   printf 'minimum_macos=%s\n' "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist" 2>/dev/null || echo unknown)"
   printf 'architectures=%s\n' "$(lipo -archs "$APP/Contents/MacOS/Moonlid" 2>/dev/null || echo unknown)"
-  printf 'freefall=%s%s\n' "$FREEFALL" "${FREEFALL_PIN:+ (freefall commit $FREEFALL_PIN, arm64 only)}"
   printf 'sha256 Contents/MacOS/Moonlid=%s\n' "$(shasum -a 256 "$APP/Contents/MacOS/Moonlid" | awk '{print $1}')"
   printf 'sha256 Contents/MacOS/SkydiveRecoveryAgent=%s\n' "$(shasum -a 256 "$APP/Contents/MacOS/SkydiveRecoveryAgent" | awk '{print $1}')"
 } > "$STAGE/BUILD-INFO.txt"
@@ -326,8 +300,8 @@ ok "Moonlid.app, Applications link, LICENSE.txt, THIRD_PARTY_NOTICES.txt, Licens
 # ---------- Developer ID signing (inside-out) ----------
 # Follows Apple's "Creating distribution-signed code for macOS": every Mach-O
 # signed explicitly, nested code before what contains it, --timestamp, the
-# hardened runtime, entitlements only on main executables, no --deep. Sparkle's
-# pieces follow Sparkle's own instructions. Anything not in the plan fails.
+# hardened runtime, entitlements only on main executables, no --deep.
+# Anything not in the plan fails.
 PLAN="$LOG/distribution-signing-plan.txt"
 run_sign() {
   if [ "$MODE" = developer-id ]; then "$@"; return; fi
@@ -343,7 +317,7 @@ run_sign() {
 
 sign_for_distribution() {
   # Entitlements carry the team ID: they stay in the cache, not with the logs.
-  local app="$1" ents="$WORK/entitlements" f rel kind ver sparkle
+  local app="$1" ents="$WORK/entitlements" f rel kind
   rm -rf "$ents"; mkdir -p "$ents"
   : > "$PLAN"
   printf '# Distribution signing plan for %s %s (%s), commit %s\n# Identity: Developer ID Application (name withheld)\n\n' "$BUNDLE_ID" "$MARKETING_VERSION" "$BUILD_NUMBER" "$COMMIT_SHORT" >> "$PLAN"
@@ -362,46 +336,12 @@ sign_for_distribution() {
     rel="${f#"$app"/}"
     case "$rel" in
       Contents/MacOS/Moonlid|Contents/MacOS/SkydiveRecoveryAgent) ;;
-      Contents/Frameworks/Sparkle.framework/*) ;;
-      Contents/Resources/Freefall/*) ;;
       *) die "unexpected code in the app: $rel. Add it to the signing plan in $0 before distributing." ;;
     esac
   done < "$inv"
   printf '# %s Mach-O files: %s executables, %s libraries\n\n' "$(wc -l < "$inv" | tr -d ' ')" "$(grep -c '^exe' "$inv" || true)" "$(grep -c '^lib' "$inv" || true)" >> "$PLAN"
 
-  # 1. Freefall: libraries deepest first, then executables (empty entitlements:
-  #    with a team identity, library validation stays on).
-  if [ -d "$app/Contents/Resources/Freefall" ]; then
-    printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict/></plist>\n' > "$ents/freefall.entitlements"
-    plutil -lint -s "$ents/freefall.entitlements"
-    printf '# Freefall runtime (Contents/Resources/Freefall)\n' >> "$PLAN"
-    grep "^lib" "$inv" | cut -f2- | grep "/Contents/Resources/Freefall/" \
-      | awk -F/ '{ print NF "\t" $0 }' | sort -rn -k1,1 | cut -f2- \
-      | while IFS= read -r f; do run_sign "${cs[@]}" --options runtime "$f"; done
-    grep "^exe" "$inv" | cut -f2- | grep "/Contents/Resources/Freefall/" \
-      | awk -F/ '{ print NF "\t" $0 }' | sort -rn -k1,1 | cut -f2- \
-      | while IFS= read -r f; do
-          run_sign "${cs[@]}" --options runtime --entitlements "$ents/freefall.entitlements" -i "$BUNDLE_ID.freefall.$(basename "$f")" "$f"
-        done
-  fi
-
-  # 2. Sparkle (linked, never started in Moonlid), per Sparkle's documentation.
-  sparkle="$app/Contents/Frameworks/Sparkle.framework"
-  if [ -d "$sparkle" ]; then
-    ver="$(readlink "$sparkle/Versions/Current")"
-    printf '\n# Sparkle.framework (Versions/%s)\n' "$ver" >> "$PLAN"
-    for f in "XPCServices/Installer.xpc" "XPCServices/Downloader.xpc" "Autoupdate" "Updater.app"; do
-      [ -e "$sparkle/Versions/$ver/$f" ] || continue
-      if [ "$f" = XPCServices/Downloader.xpc ]; then
-        run_sign "${cs[@]}" --options runtime --preserve-metadata=entitlements "$sparkle/Versions/$ver/$f"
-      else
-        run_sign "${cs[@]}" --options runtime "$sparkle/Versions/$ver/$f"
-      fi
-    done
-    run_sign "${cs[@]}" --options runtime "$sparkle"
-  fi
-
-  # 3. The recovery helper (a nonbundled tool, launched by its LaunchAgent plist):
+  # 1. The recovery helper (a nonbundled tool, launched by its LaunchAgent plist):
   #    an identifier shaped like a bundle ID, no development-only entitlements.
   local helper="$app/Contents/MacOS/SkydiveRecoveryAgent" helper_id
   if [ -f "$helper" ]; then
@@ -428,7 +368,7 @@ sign_for_distribution() {
     fi
   fi
 
-  # 4. The app: Developer ID provisioning profile, then its entitlements (from
+  # 2. The app: Developer ID provisioning profile, then its entitlements (from
   #    the development signature, minus get-task-allow), hardened runtime.
   codesign -d --entitlements - --xml "$app" > "$ents/app.entitlements" 2>/dev/null
   plutil -convert xml1 "$ents/app.entitlements"

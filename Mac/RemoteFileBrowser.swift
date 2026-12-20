@@ -300,6 +300,11 @@ final class RemoteFileBrowser: @unchecked Sendable {
     private var searchGeneration = 0
     private var previewGeneration = 0
     private var stopped = false
+    /// Any upload or download open right now (Sleep Mac waits for them). Not from `queue`.
+    func hasActiveTransfers() -> Bool {
+        queue.sync { transfers.activeDownloads + transfers.activeUploads > 0 }
+    }
+
     private lazy var transfers: RemoteFileTransfers = {
         let t = RemoteFileTransfers()
         t.trash = { [weak self] url in _ = try self?.moveToTrash(url) }

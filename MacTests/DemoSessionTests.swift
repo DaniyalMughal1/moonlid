@@ -38,7 +38,7 @@ final class DemoSessionTests: XCTestCase {
         XCTAssertEqual(demo.codec, .hevc)
         XCTAssertEqual(demo.fps, 60)
         XCTAssertEqual(demo.controlSessionPhase, .connected)
-        XCTAssertGreaterThanOrEqual(demo.macProtocolVersion, WireProtocol.receiverControlsWireVersion)
+        XCTAssertGreaterThanOrEqual(demo.macProtocolVersion, WireProtocol.minSupportedPeer)
     }
 
     func testAllowInputTogglesOnlyDemoState() {

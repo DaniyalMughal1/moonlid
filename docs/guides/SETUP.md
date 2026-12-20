@@ -59,6 +59,17 @@ in the app's connection/endpoint settings. The endpoint address is only a
 routing hint — the same pairing-derived encrypted session still authenticates
 the connection; see [Security](../../.github/SECURITY.md).
 
+Away from home, keep these in mind:
+
+- Being on the same tailnet doesn't make a device trusted: only a paired device
+  connects, over the same encrypted session as at home. Moonlid opens no public
+  ports and runs no VPN of its own.
+- Wake-on-LAN is a local broadcast and doesn't cross Tailscale. A sleeping Mac
+  away from home won't wake from the iPhone; keep it awake (Availability, or
+  Stay Awake with Lid Closed) before you leave.
+- When a connection fails, the Mac's row on Home says which route was tried
+  and what to check (the Mac's Tailscale, its address, or that it's awake).
+
 ### On Android
 
 MeowDisplay does not create a VPN of its own, so install the Tailscale app on
@@ -192,7 +203,35 @@ keyboard and trackpad control it while the video window is in front. See
 - **Wake & Connect** — if the Mac is asleep, this sends a Wake-on-LAN
   packet and requests interactive wake, then connects automatically once
   the Mac responds. Requires Wake for Network Access enabled on the Mac and
-  hardware that supports Wake-on-LAN on the same local network.
+  hardware that supports Wake-on-LAN on the same local network. iOS only
+  lets apps with Apple's multicast permission send the broadcast, which
+  Personal Team builds don't have: then the row says "Connecting… · can't
+  send wake" and explains it, and only an awake Mac connects. When it
+  works, the row says what happened: Reconnected, Connected after a wake
+  packet (the Mac may already have been awake), or Connected · display on.
+- **Switch Macs** — touch and hold Settings, then tap "Connected to …" to see
+  your paired Macs as connected, nearby, away (private address) or not
+  available. Choosing one asks first if transfers or Talk would stop, ends
+  this session completely, then connects the other. If it fails, choose
+  Retry or Return; nothing falls back by itself. With App Lock on, Moonlid
+  asks for Face ID, Touch ID or the passcode first.
+- **Sleep Mac** — on the Mac, turn on Settings ▸ Allow Paired Devices to
+  Sleep This Mac. Then Session Actions has Sleep Mac beside Lock Mac, with a
+  confirmation. The Mac answers before it sleeps; a dropped connection is
+  never taken as success, and nothing retries by itself.
+- **Siri and Shortcuts** — "Sleep my Mac with Moonlid" asks which paired Mac,
+  opens Moonlid, asks for Face ID, Touch ID or the passcode, then shows the
+  same Sleep Mac confirmation. Not connected to that Mac: it offers to
+  connect it.
+- **App Lock** — Settings ▸ Require Face ID (or Touch ID, Optic ID or the
+  passcode) covers Moonlid, the app switcher and Picture in Picture until you
+  unlock it, after the iPhone locks or after more than 15 seconds away.
+- **Apple Watch** (optional) — build and install the separate MoonlidWatch
+  scheme yourself; it isn't part of the iPhone install. On the iPhone, turn on
+  Settings ▸ Allow Apple Watch (and Allow Look Previews for Look). The watch
+  can then lock or wake a paired Mac through the iPhone while it's nearby, and
+  Look shows one small picture of the Mac's screen while it's open on the
+  iPhone, kept in memory for 30 seconds at most.
 - **Auto-Reconnect** (toggle in Mac Settings) keeps a previously connected
   device reconnecting automatically after a drop; turning it off only stops
   *automatic* connecting — Connect, Reconnect, and Wake & Connect still work

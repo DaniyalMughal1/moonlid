@@ -10,7 +10,9 @@
 //   deadline, or ignored a safety stop, asks it to re-check, and ends the
 //   app process if it doesn't (that releases its keep-awake hold);
 // - when the app is gone and left SleepDisabled on, says so once. It cannot
-//   turn sleep back on: that needs the owner's administrator password.
+//   turn sleep back on: that needs the owner's administrator password;
+// - when the app crashed and the owner has Start at Login on, opens it again
+//   in the background (a few times an hour at most), so the phone can reconnect.
 //
 // A healthy app with an indefinite hold is never touched.
 
@@ -224,17 +226,25 @@ public final class RecoveryAgent {
     public func check(completion: (@MainActor () -> Void)? = nil) {
         journal.reload()
         let beat = HeartbeatFile.read(paths.heartbeat)
+        let now = Date(), boot = BootSession.current()
+        let alive = beat.map { HostProcess.isHost(pid: $0.pid, expectedPath: $0.hostPath) } ?? false
+        // `pmset` only when the answer matters: not every 5 s while the host is fine.
+        let needsSleep = RecoveryAgentPolicy.needsSleepReading(beat, now: now, currentBoot: boot, hostAlive: alive)
         let observation = RecoveryAgentObservation(
-            beat: beat, now: Date(), currentBoot: BootSession.current(),
-            hostProcessAlive: beat.map { HostProcess.isHost(pid: $0.pid, expectedPath: $0.hostPath) } ?? false,
+            beat: beat, now: now, currentBoot: boot,
+            hostProcessAlive: alive,
             outstandingChanges: journal.outstanding().count,
             power: PowerSources.snapshot(),
-            sleepDisabled: beat?.sleepDisabledByHost == true ? SleepSetting.disabled() : nil)
+            sleepDisabled: needsSleep ? SleepSetting.disabled() : nil)
         let actions = policy.check(observation)
         status.checkedAt = observation.now
         status.hostState = Self.describe(policy.health)
         status.remainingChanges = observation.outstandingChanges
         var restoring = false
+        // A relaunch waits for this check's restore: the new instance starts from a clean journal.
+        let relaunchPath = actions.lazy.compactMap { action -> String? in
+            if case .relaunchHost(let path) = action { path } else { nil }
+        }.first
         for action in actions {
             switch action {
             case .recover:
@@ -244,9 +254,12 @@ public final class RecoveryAgent {
                     guard let self else { return }
                     self.status.remainingChanges = report.remaining
                     self.note(report.lines.isEmpty ? "nothing to restore" : report.lines.joined(separator: "; "))
+                    if let relaunchPath { self.relaunch(relaunchPath) }
                     self.writeStatus()
                     completion?()
                 }
+            case .relaunchHost(let path):
+                if !actions.contains(.recover) { relaunch(path) }
             case .requestRecheck(let reason):
                 note("asking the app to end its hold: \(reason)")
                 DistributedNotificationCenter.default().postNotificationName(
@@ -267,6 +280,30 @@ public final class RecoveryAgent {
         }
         writeStatus()
         if !restoring { completion?() }
+    }
+
+    /// Opens the app that crashed, in the background. Not if that app (or another copy of it)
+    /// is already running, or if the executable no longer belongs to an app on disk.
+    private func relaunch(_ executablePath: String) {
+        let executable = URL(fileURLWithPath: executablePath).standardizedFileURL
+        let bundleURL = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard bundleURL.pathExtension == "app", let bundle = Bundle(url: bundleURL),
+              bundle.executableURL?.standardizedFileURL == executable, let bundleID = bundle.bundleIdentifier else {
+            note("not opening the app again: \(executablePath) is no longer an app")
+            return
+        }
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).allSatisfy(\.isTerminated) else {
+            note("the app is already running again")
+            return
+        }
+        note("the app stopped unexpectedly; opening it again")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: configuration) { [weak self] _, error in
+            guard let reason = error?.localizedDescription else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.note("couldn't open the app again: \(reason)") } }
+        }
     }
 
     private func note(_ message: String) {

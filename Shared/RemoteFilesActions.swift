@@ -437,7 +437,7 @@ extension RemoteFilesModel {
     }
 
     /// Names a person typed: trimmed, no separators, not hidden by accident.
-    static func cleanName(_ raw: String) -> String? {
+    nonisolated static func cleanName(_ raw: String) -> String? {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         guard !name.isEmpty, name != ".", name != "..", !name.hasPrefix("."), name.count <= 255 else { return nil }
@@ -627,6 +627,7 @@ extension RemoteFilesModel {
     }
 
     func transferSettled(_ item: RemoteTransferItem) {
+        dropTransferSettled(item)
         if let v = viewerTransfer, v.id == item.id {
             switch item.state {
             case .done: if let url = item.localURL { viewer?.content = .file(url) }

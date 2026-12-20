@@ -9,7 +9,7 @@ import Foundation
 //   Mac-wide changes additionally need the session to be admitted.
 // * Admission belongs to a connection, not to the logical session. Every
 //   new transport/application generation (reconnect, route migration) must
-//   prove the intended peer against its CURRENT pin again, and a pv 21+
+//   prove the intended peer against its CURRENT pin again, and the
 //   receiver must accept the invitation again on that connection before
 //   anything flows.
 // * An input grant belongs to the connection it was granted on. Connection
@@ -174,7 +174,6 @@ struct SenderSessionAuthorizationState: Equatable, Sendable {
     /// nothing a policy lookup could key on.
     mutating func acceptHello(generation: UInt64, intendedPeerID: String, claimedPeerID: String?,
                               authenticatedSPKI: Data?, currentPinnedSPKI: Data?,
-                              receiverSupportsInvitations: Bool,
                               needsSenderApproval: Bool) -> HelloOutcome {
         guard let transportGeneration, transportGeneration == generation else { return .stale }
         let verdict = SenderHelloVerification.verify(
@@ -185,13 +184,12 @@ struct SenderSessionAuthorizationState: Equatable, Sendable {
         verifiedGeneration = generation
         guard var gate else {
             var fresh = SessionAdmissionGate(
-                receiverSupportsInvitations: receiverSupportsInvitations,
                 needsSenderApproval: needsSenderApproval && earlySenderDecision != true)
             if earlySenderDecision == false { fresh.senderDecided(accept: false) }
             self.gate = fresh
             return .firstConnection
         }
-        gate.beginConnection(receiverSupportsInvitations: receiverSupportsInvitations)
+        gate.beginConnection()
         self.gate = gate
         return .newConnection
     }
@@ -279,12 +277,10 @@ final class SenderSessionAuthorization {
 
     func acceptHello(generation: UInt64, intendedPeerID: String, claimedPeerID: String?,
                      authenticatedSPKI: Data?, currentPinnedSPKI: Data?,
-                     receiverSupportsInvitations: Bool,
                      needsSenderApproval: Bool) -> SenderSessionAuthorizationState.HelloOutcome {
         withState {
             $0.acceptHello(generation: generation, intendedPeerID: intendedPeerID, claimedPeerID: claimedPeerID,
                            authenticatedSPKI: authenticatedSPKI, currentPinnedSPKI: currentPinnedSPKI,
-                           receiverSupportsInvitations: receiverSupportsInvitations,
                            needsSenderApproval: needsSenderApproval)
         }
     }

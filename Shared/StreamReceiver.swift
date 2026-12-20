@@ -471,7 +471,33 @@ final class TLSListenerState: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard !retired else { return false }
         current = listener
+        health = .starting
+        registered = nil
         return true
+    }
+
+    /// The current listener's last reported state, and whether its Bonjour
+    /// advertisement is registered (nil until the first report).
+    enum Health: String, Sendable { case starting, ready, waiting }
+    private var health: Health = .starting
+    private var registered: Bool?
+
+    func record(_ newHealth: Health, for listener: NWListener) {
+        lock.lock(); defer { lock.unlock() }
+        if current === listener { health = newHealth }
+    }
+
+    func recordRegistration(_ added: Bool, for listener: NWListener) {
+        lock.lock(); defer { lock.unlock() }
+        if current === listener { registered = added }
+    }
+
+    /// A listener exists, reports ready, and its advertisement wasn't
+    /// withdrawn. After a network outage a listener can sit in `.waiting` or
+    /// lose its registration without ever failing: recovery rebuilds those.
+    func isHealthy() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return current != nil && health == .ready && registered != false
     }
 
     /// Exact `===` identity check — no generation token, matching the
@@ -878,9 +904,8 @@ final class StreamReceiver: ObservableObject {
     @MainActor @Published private(set) var streamingPriority: StreamingPriority = .auto
     /// Mac-authoritative confirmed codec (HEVC milestone) — the receiver's
     /// own diagnostics mirror of `streamCodecState`. Default `.h264`: the
-    /// only codec a pre-`hevcCodecWireVersion` Mac can ever send, and the
-    /// safe assumption until the first `streamCodecState` (or first video
-    /// frame) arrives.
+    /// universal baseline, and the safe assumption until the first
+    /// `streamCodecState` (or first video frame) arrives.
     @MainActor @Published private(set) var activeStreamCodec: StreamCodec = .h264
     @MainActor @Published var connected = false
     /// The route the established connection is on (Settings' Active Connection), from its live
@@ -919,7 +944,8 @@ final class StreamReceiver: ObservableObject {
     // Compatibility signal from the connected Mac (issue #132). Nil = no signal.
     // Merged into the update gate by ReceiverScreen.
     @MainActor @Published var peerSignal: PeerUpdateSignal?
-    /// Mac protocol version from the most recent `welcome` message.
+    /// Mac protocol version from the most recent `welcome` message;
+    /// `assumedWhenAbsent` while disconnected and until the welcome arrives.
     @MainActor @Published private(set) var macProtocolVersion = WireProtocol.assumedWhenAbsent
     @MainActor @Published private(set) var inputResetGeneration = 0
     @MainActor @Published private(set) var controlResetGeneration = 0
@@ -962,6 +988,12 @@ final class StreamReceiver: ObservableObject {
     /// handed to presentation. The Mac's lock screen (6.19) shows only once this is true, so no
     /// picture from before the reset (the pre-lock desktop) can show, whichever renderer is on.
     @MainActor @Published private(set) var freshFrameSinceVideoReset = true
+    /// After a drop, true until the first fresh frame: the stream reads
+    /// "Reconnecting…" until then (`ReceiverRecoveryPresentation`).
+    @MainActor @Published private(set) var awaitingFrameAfterRecovery = false
+    /// This device is on a local network (Wi-Fi or wired) that could reach
+    /// the Mac. False shows "Waiting for Wi-Fi" when no Remote route exists.
+    @MainActor @Published private(set) var localNetworkAvailable = true
     /// `queue`: the next presented frame flips `freshFrameSinceVideoReset` back on.
     private var awaitingFreshFrame = false
     /// What this device's input is tagged with (PROTOCOL.md 6.19): while it sees the Mac locked,
@@ -984,9 +1016,8 @@ final class StreamReceiver: ObservableObject {
     /// on any disconnect, or once any mode confirmation resolves it.
     @MainActor @Published private(set) var mirrorRejectedWhileExtending = false
     /// The connected Mac's canonical Mirror capture-source report — see
-    /// `MirrorDisplayStateUpdate`. `nil` until a Mac speaking
-    /// `mirrorDisplayWireVersion` has actually reported one (distinct from
-    /// `selectedUUID == nil`, which means Auto).
+    /// `MirrorDisplayStateUpdate`. `nil` until the Mac has actually
+    /// reported one (distinct from `selectedUUID == nil`, which means Auto).
     @MainActor @Published private(set) var mirrorDisplayState: MirrorDisplayStateUpdate?
     /// The Mac's confirmed active Extend display shape (`extendShapeState`,
     /// `pv` 14) — same request/confirm bookkeeping as `confirmedDisplayMode`.
@@ -1024,6 +1055,12 @@ final class StreamReceiver: ObservableObject {
     /// peerID, a requested peerID, a hostname, or wake metadata are never
     /// sufficient on their own (see `resolveAuthenticatedPeerID`).
     @Published private(set) var authenticatedPeerID: String?
+
+    /// The Mac the current (or just-lost) session was with. Unlike
+    /// `authenticatedPeerID` it outlives a dropped connection, so Home can
+    /// still tell that Mac's row from the others and offer it Connect. Cleared
+    /// when that Mac is forgotten.
+    @Published private(set) var sessionMacPeerID: String?
 
     /// Set by `forgetPeer(_:)` so `WakeConnectCoordinator` can end an attempt
     /// targeting a peer whose trust was just revoked instead of letting a
@@ -1154,21 +1191,13 @@ final class StreamReceiver: ObservableObject {
     /// `requestAllowInput`.
     var onAllowInputStateChange: ((SessionInputWireState) -> Void)?
 
-    /// True when the connected Mac understands pencil/proximity wire messages.
-    @MainActor var macSupportsPencilWire: Bool { macProtocolVersion >= WireProtocol.pencilWireVersion }
-
-    @MainActor var macSupportsVideoControl: Bool {
-        macProtocolVersion >= WireProtocol.videoControlWireVersion
-    }
-
-    /// True when the connected Mac understands the `keyboard` message family (M4).
-    @MainActor var macSupportsKeyboardWire: Bool { macProtocolVersion >= WireProtocol.keyboardWireVersion }
-
-    /// True when the connected Mac understands the `pointer` message family (M7).
-    @MainActor var macSupportsPointerWire: Bool { macProtocolVersion >= WireProtocol.pointerWireVersion }
-
-    /// True when the connected Mac answers Smart Touch probes (pv 20).
-    @MainActor var macSupportsSmartTouch: Bool { macProtocolVersion >= WireProtocol.smartTouchWireVersion }
+    /// True once the connected Mac's `welcome` named a supported protocol
+    /// version: it then takes every message this receiver sends (pencil,
+    /// keyboard, pointer, Smart Touch, video, audio, display requests). False
+    /// while disconnected, in the moment between connecting and the welcome,
+    /// and for a Mac below `WireProtocol.minSupportedPeer`, which is asked to
+    /// update instead.
+    @MainActor var macSupported: Bool { macProtocolVersion >= WireProtocol.minSupportedPeer }
 
     /// Smart Touch (Experimental): the Mac's answer to `sendSmartTouchProbe`
     /// (`nil`: nothing Smart Touch acts on). Delivered on the main actor;
@@ -1181,11 +1210,6 @@ final class StreamReceiver: ObservableObject {
     @MainActor var onSkydiveInputSent: ((_ type: String, _ action: String?) -> Void)?
     /// Skydive Remote: microphone frames still being sent; past this, new frames are dropped.
     private let skydiveMicInFlight = SkydiveInFlightLimit(limit: 6)
-
-    /// True when the connected Mac understands Mac system audio (`pv` 12).
-    /// No legacy fallback, same as keyboard: below this, Audio simply stays
-    /// unavailable rather than degrading to something else.
-    @MainActor var macSupportsAudio: Bool { macProtocolVersion >= WireProtocol.audioWireVersion }
 
     // MARK: - Mac system audio playback
     //
@@ -1412,6 +1436,10 @@ final class StreamReceiver: ObservableObject {
     private var macPresenceBrowser: NWBrowser?
     /// Re-checks this device's tokens each minute (they change every ten).
     private var discoveryRefreshTimer: DispatchSourceTimer?
+    /// `queue` only: the network watch that repairs the listener and feeds recovery evidence.
+    private var recoveryPathMonitor: NWPathMonitor?
+    private var lastPathSignature: NetworkPathSignature?
+    private var pathChangeWorkItem: DispatchWorkItem?
     /// Bumped only after a pairing (any transport) truly finalized: both
     /// confirmations, commit exchange and the TrustStore pin. Drives the
     /// success haptic/toast so it is transport-independent.
@@ -1900,6 +1928,14 @@ final class StreamReceiver: ObservableObject {
             self?.beginExplicitPairing(peerID: pending.peerID)
         }
         displayLayer.videoGravity = .resizeAspect
+        // Connect from Anywhere set-up goes out on this receiver's admitted session.
+        let relaySelfBox = self.selfBox
+        Task { @MainActor in
+            RelayReceiverEnrollment.shared.send = { peerID, message in
+                // Only reads `queue` and the box; the send itself hops to `queue`.
+                relaySelfBox.currentOnQueue()?.sendRelayEnroll(message, to: peerID)
+            }
+        }
     }
 
     func start() {
@@ -1920,6 +1956,7 @@ final class StreamReceiver: ObservableObject {
             selfBox.currentOnQueue()?.startPairingListener()
             selfBox.currentOnQueue()?.startMacPairingBrowser()
             selfBox.currentOnQueue()?.startDiscoveryRefresh()
+            selfBox.currentOnQueue()?.startRecoveryPathMonitor()
         }
         Task { await pipeline.armLivenessTimers() }
     }
@@ -1955,12 +1992,16 @@ final class StreamReceiver: ObservableObject {
             receiver.macPairingBrowser?.cancel(); receiver.macPairingBrowser = nil
             receiver.macPresenceBrowser?.cancel(); receiver.macPresenceBrowser = nil
             receiver.discoveryRefreshTimer?.cancel(); receiver.discoveryRefreshTimer = nil
+            receiver.recoveryPathMonitor?.cancel(); receiver.recoveryPathMonitor = nil
+            receiver.pathChangeWorkItem?.cancel(); receiver.pathChangeWorkItem = nil
         }
         closeSession(announcing: WireMessage.closing, status: "Stopped",
                      completion: completion)
     }
 
     func forgetPeer(_ peerID: String) {
+        // Before the pin goes: the relay drops the pair and its streams.
+        RelayReceiverEnrollment.forget(peerID: peerID)
         Self.removeStoredTrust(peerID: peerID)
         let uiSink = self.uiSink
         DispatchQueue.main.async { uiSink.publishLastForgottenPeerID(peerID) }
@@ -1994,6 +2035,7 @@ final class StreamReceiver: ObservableObject {
         IncomingSessionPolicyStore.setPolicy(policy, peerID: peerID, role: .receiverRole)
         guard policy == .blocked else { return }
         Log.info("sessionInvite: blocked peer=\(peerID)")
+        RelayReceiverEnrollment.forget(peerID: peerID)
         revokeSessionAuthority(peerID: peerID, trustRemoved: false)
     }
 
@@ -2232,10 +2274,6 @@ final class StreamReceiver: ObservableObject {
         return (group?.title ?? pairingMacName(result), group?.sessions.first?.availability ?? .available)
     }
 
-    func pairingMacIsPaired(_ result: NWBrowser.Result) -> Bool {
-        pairingMacPeerID(result).map { TrustStore.receiverRole.hasPin(peerID: $0) } ?? false
-    }
-
     /// The pinned peer id a discovered Mac stands for (`macPeerID(of:)`): the
     /// same key `WakeMetadataStore` and `TrustStore` use. nil for a Mac this
     /// device can't recognise, which is every Mac it isn't paired with.
@@ -2306,15 +2344,97 @@ final class StreamReceiver: ObservableObject {
             pipeline: pipeline, installID: Self.installID, advertisedProtocolVersion: advertisedProtocolVersion)
     }
 
+    /// `queue` only. Recovery (Retry, the network coming back, foreground):
+    /// a listener that isn't ready, or whose advertisement was withdrawn, is
+    /// rebuilt; a healthy one keeps running and only re-publishes its
+    /// advertisement with fresh tokens. Never called while connected.
+    private func refreshListenerForRecovery(reason: String) {
+        if tlsListenerState.isHealthy(), let listener = tlsListenerState.currentListener() {
+            listener.service = advertisedService
+            Log.info("reconnectDebug: listener healthy, advertisement refreshed reason=\(reason)")
+            return
+        }
+        Log.info("reconnectDebug: listener rebuilt reason=\(reason)")
+        tlsListenerState.cancelCurrent()
+        tlsListenerState.quic.cancelCurrent()
+        Self.startTLSListener(
+            queue: queue, tlsListenerState: tlsListenerState,
+            pairingSuppressionState: pairingSuppressionState, advertisementState: advertisementState,
+            pipeline: pipeline, installID: Self.installID, advertisedProtocolVersion: advertisedProtocolVersion)
+    }
+
+    /// `queue` only. Watches the network for recovery: a real change (the
+    /// network came back, or moved interfaces) while not connected repairs
+    /// the listener and counts as evidence for one more recovery run.
+    private func startRecoveryPathMonitor() {
+        guard recoveryPathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        let selfBox = self.selfBox
+        let uiSink = self.uiSink
+        monitor.pathUpdateHandler = { path in
+            let signature = NetworkPathSignature(
+                satisfied: path.status == .satisfied,
+                interfaces: path.availableInterfaces.map { "\($0.type):\($0.name)" }.sorted())
+            let local = path.status == .satisfied
+                && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+            DispatchQueue.main.async { uiSink.publishLocalNetworkAvailable(local) }
+            selfBox.currentOnQueue()?.networkPathChanged(signature)
+        }
+        monitor.start(queue: queue)
+        recoveryPathMonitor = monitor
+    }
+
+    /// `queue` only. Bursts of notifications settle for a moment first.
+    private func networkPathChanged(_ signature: NetworkPathSignature) {
+        let previous = lastPathSignature
+        lastPathSignature = signature
+        guard signature.isMeaningfulChange(from: previous) else { return }
+        pathChangeWorkItem?.cancel()
+        let pipeline = self.pipeline
+        let queue = self.queue
+        let selfBox = self.selfBox
+        let work = DispatchWorkItem {
+            Task {
+                let phase = await pipeline.currentPhase
+                guard phase != .connected, phase != .paused, phase != .connecting else { return }
+                Log.info("reconnectDebug: network changed while \(phase.rawValue)")
+                queue.async { selfBox.currentOnQueue()?.refreshListenerForRecovery(reason: "network") }
+                await pipeline.recoveryEvidence(.networkChanged)
+            }
+        }
+        pathChangeWorkItem = work
+        queue.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    /// The app's presence browser saw the paired Mac this device means to
+    /// reach (fresh tokens): evidence for one more recovery run.
+    func noteMacSeenNearby(peerID: String) {
+        let pipeline = self.pipeline
+        Task {
+            guard await pipeline.intendedPeerID == peerID else { return }
+            await pipeline.recoveryEvidence(.intendedMacSeen)
+        }
+    }
+
     /// iOS lifecycle seam. Backgrounding parks an in-flight recovery run
     /// (nothing can be dialed at us while suspended, and burning the budget
     /// there would land us in Connection Lost for no reason); foregrounding
     /// resumes it from where it stopped.
     func setAppActive(_ active: Bool) {
         let pipeline = self.pipeline
+        let queue = self.queue
+        let selfBox = self.selfBox
         Task {
             if active {
                 await pipeline.resumeReconnectIfNeeded()
+                // Back from the background (or Settings): recheck what a long
+                // suspension may have broken. Foreground alone never restarts
+                // a spent budget; it only counts if the Mac is visible now.
+                let phase = await pipeline.currentPhase
+                if phase == .reconnecting || phase == .reconnectFailed {
+                    queue.async { selfBox.currentOnQueue()?.refreshListenerForRecovery(reason: "foreground") }
+                }
+                await pipeline.recoveryEvidence(.foreground)
             } else {
                 await pipeline.suspendReconnectForBackground()
             }
@@ -2360,6 +2480,18 @@ final class StreamReceiver: ObservableObject {
                 }
             }
         }
+    }
+
+    /// The device locked with the session kept (Picture in Picture had it):
+    /// nothing of the Mac stays in the layer. Rendering pauses, so frames are
+    /// dropped before the sample stage, and the shown image is retired.
+    /// Resuming (`setRenderingPaused(false)`) flushes and asks for a keyframe
+    /// as after any linger. Receiver-local: nothing is sent to the Mac.
+    func hidePictureWhileLocked() {
+        setRenderingPaused(true)
+        let presenter = self.presenter
+        // Same serial queue, so it lands after the pause above.
+        queue.async { presenter.enqueueFlushAndRemoveImage() }
     }
 
     /// See `ReceiverLocalAudioSuspension`. `queue`-confined.
@@ -2653,10 +2785,28 @@ final class StreamReceiver: ObservableObject {
                 // them coherently.
                 Task { await pipeline.handleIncomingConnection(connection) }
             }
+            listener.serviceRegistrationUpdateHandler = { [weak listener] change in
+                guard let listener else { return }
+                switch change {
+                case .add:
+                    tlsListenerState.recordRegistration(true, for: listener)
+                case .remove:
+                    tlsListenerState.recordRegistration(false, for: listener)
+                    Log.info("reconnectDebug: advertisement withdrawn")
+                @unknown default:
+                    break
+                }
+            }
             listener.stateUpdateHandler = { [weak listener] state in
                 switch state {
+                case .waiting(let error):
+                    // No usable network (Wi-Fi off, out of range). Recovery
+                    // rebuilds it when the network comes back.
+                    Log.info("reconnectDebug: listenerWaiting \(error)")
+                    if let listener { tlsListenerState.record(.waiting, for: listener) }
                 case .ready:
                     Log.info("reconnectDebug: listenerReady TLS port=\(WireCrypto.tlsPort)")
+                    if let listener { tlsListenerState.record(.ready, for: listener) }
                     tlsListenerState.ports.clear(port: WireCrypto.tlsPort)
                 case .failed(let error):
                     Log.info("secure listener failed: \(error)")
@@ -2853,9 +3003,15 @@ final class StreamReceiver: ObservableObject {
         presenceParameters.includePeerToPeer = true
         let presence = NWBrowser(for: .bonjourWithTXTRecord(
             type: PrivateDiscovery.macPresenceServiceType, domain: nil), using: presenceParameters)
+        let selfBox = self.selfBox
         presence.browseResultsChangedHandler = { results, _ in
             let present = Array(results)
-            localMacVisibility.update(presence: Set(present.compactMap(Self.macPeerID(of:))))
+            let peers = Set(present.compactMap(Self.macPeerID(of:)))
+            let appeared = peers.filter { !localMacVisibility.isVisible(peerID: $0) }
+            localMacVisibility.update(presence: peers)
+            // A paired Mac newly seen nearby is evidence for recovery (only the
+            // intended Mac counts: `noteMacSeenNearby` checks).
+            for peerID in appeared { selfBox.currentOnQueue()?.noteMacSeenNearby(peerID: peerID) }
             DispatchQueue.main.async {
                 uiSink.publishPresentMacs(present)
                 #if DEBUG
@@ -2997,6 +3153,20 @@ final class StreamReceiver: ObservableObject {
     /// only state the original instance method touched (see the call-site
     /// comment in `makePipelineHostEffects()`).
     private static func updateTransport(for conn: NWConnection, path: NWPath, transportState: ReceiverTransportState) {
+        // Connect from Anywhere: the session arrives on the relay's loopback
+        // listener, which would read as USB, wired and free. It is Remote, and
+        // its cost is the relay's outer path (cellular stays cellular).
+        if let entry = RelayRouteRegistry.shared.entry(port: RelayRouteRegistry.port(of: path.localEndpoint)) {
+            let outer = entry.bridge?.outerPath
+            transportState.set(.relayed, for: ObjectIdentifier(conn))
+            RecoveryTimeline.shared.route(ConnectionPathDescription.relayLabel)
+            transportState.setPathCost(expensive: outer?.isExpensive ?? true, constrained: outer?.isConstrained ?? false)
+            ReceiverAdaptiveState.shared.setPath(NetworkCost.endpointReport(
+                outer.map(NetworkCost.PathFlags.init(path:)) ?? NetworkCost.PathFlags(), reachability: .remote))
+            Log.info("connection path from relay: outer=\(outer?.availableInterfaces.map(\.name).joined(separator: ",") ?? "?")"
+                + " route=remote label=\(ConnectionPathDescription.relayLabel)")
+            return
+        }
         let peer = String(describing: path.remoteEndpoint ?? conn.endpoint)
         let isLoopbackPeer = peer.hasPrefix("127.0.0.1") || peer.hasPrefix("::1")
             || peer.hasPrefix("localhost") || peer.hasPrefix("[::1]")
@@ -3012,6 +3182,7 @@ final class StreamReceiver: ObservableObject {
             evidence: ConnectionPathEvidence(path: path, fallbackEndpoint: conn.endpoint, peerIsMac: true),
             cableInterfaces: hostToHostCableInterfaces)
         transportState.set(description, for: ObjectIdentifier(conn))
+        RecoveryTimeline.shared.route(description.label)
         transportState.setPathCost(expensive: path.isExpensive, constrained: path.isConstrained)
         ReceiverAdaptiveState.shared.setPath(NetworkCost.endpointReport(
             NetworkCost.PathFlags(path: path), reachability: route == .remote ? .remote : .local))
@@ -3049,6 +3220,9 @@ final class StreamReceiver: ObservableObject {
     /// `remoteEndpoints` (PROTOCOL.md 6.17), `queue` only: the Mac's welcome offered it, this
     /// connection's number (bumped per connection) and both directions' rate limits.
     private var macTakesRemoteEndpoints = false
+    /// The Mac's welcome offered Connect from Anywhere (`RelayEnrollWire`), `queue` only.
+    private var macTakesRelay = false
+    private var relayEnrollInbound = RelayEnrollRateGate()
     private var remoteEndpointsConnection: UInt64 = 0
     private var remoteEndpointsOutbox = RemoteEndpointsOutbox()
     private var remoteEndpointsInbound = RemoteEndpointsRateGate()
@@ -3205,12 +3379,12 @@ final class StreamReceiver: ObservableObject {
             workspaceEvents.emit(.features(macFeatures))
             macTakesRemoteEndpoints = macFeatures.contains(RemoteEndpointsWire.welcomeFeature)
             sendRemoteEndpointsIfSupported()
-            if let shield = obj["privacyShield"] as? Bool { workspaceEvents.emit(.privacyShield(shield)) }
+            macTakesRelay = (obj[RelayEnrollWire.welcomeField] as? Int ?? 0) >= RelayEnrollWire.version
+            if let peerID = reconnectContext.current().authenticatedPeerIDHint {
+                RelayReceiverEnrollment.macOffers(macTakesRelay, peerID: peerID)
+            }
             // Who uses this Mac, for the peer that completed mutual TLS only (absent: hidden on the Mac).
             PairedMacUserName.record(obj["user"] as? String, peerID: reconnectContext.current().authenticatedPeerIDHint)
-            if macPV < WireProtocol.sessionInvitationWireVersion {
-                admitLegacySenderOrClose()
-            }
             if macPV < WireProtocol.minSupportedPeer {
                 reconnectContext.update { $0.peerIsIncompatible = true }
                 let msg = "The Moonlid app on your Mac is too old for this \(deviceKind) app. Update Moonlid on your Mac to reconnect."
@@ -3221,11 +3395,7 @@ final class StreamReceiver: ObservableObject {
             // one place, with no separate "did we already ask" state to
             // fall out of sync (SESSION BEHAVIOR: migration must not reset
             // the user's Audio preference).
-            if macPV >= WireProtocol.audioWireVersion {
-                sendControl(["type": WireMessage.audioRequest, "enabled": audioPreferredBox.get()])
-            } else {
-                DispatchQueue.main.async { uiSink.publishAudioEnabled(false) }
-            }
+            sendControl(["type": WireMessage.audioRequest, "enabled": audioPreferredBox.get()])
         case WireMessage.sessionInvite:
             guard let invitation = SessionInvitation(message: obj) else { return }
             handleSessionInvitation(invitation)
@@ -3247,6 +3417,8 @@ final class StreamReceiver: ObservableObject {
             Task { await pipeline.disconnectCurrentConnection(reason: .peerClosed) }
         case RemoteEndpointsWire.type:
             receiveRemoteEndpoints(data)
+        case RelayEnrollWire.type:
+            receiveRelayEnroll(data)
         case WireMessage.wakeInfo:
             // The Mac self-labels this with its own install ID purely as a
             // cache key — this is a network hint only (Remote Wake-on-LAN
@@ -3323,6 +3495,7 @@ final class StreamReceiver: ObservableObject {
             // understands. See `SessionInputWireState`.
             let state = (obj["state"] as? String).flatMap(SessionInputWireState.init(rawValue:))
                 ?? (allowed ? .allowed : .off)
+            RecoveryTimeline.shared.input(allowed: state == .allowed)
             DispatchQueue.main.async { uiSink.publishAllowInputStateChange(state) }
         case WireMessage.videoState:
             guard let update = VideoStateUpdate(message: obj) else { return }
@@ -3514,6 +3687,8 @@ final class StreamReceiver: ObservableObject {
             ControlChunkWire.helloField: ControlChunkWire.version,
             // This receiver takes the Mac's Tailscale addresses (PROTOCOL.md 6.17).
             RemoteEndpointsWire.helloField: RemoteEndpointsWire.helloVersion,
+            // This receiver can set up Connect from Anywhere (PROTOCOL.md 6.21).
+            RelayEnrollWire.helloField: RelayEnrollWire.version,
         ]
         // Sent only inside the authenticated session, never in Bonjour TXT:
         // the mode this device asked for with its own Connect (pv 21). The
@@ -3566,7 +3741,7 @@ final class StreamReceiver: ObservableObject {
         // don't actually have" contract as maxEncodeWide/High above.
         if let maxFPS { hello["maxFPS"] = maxFPS }
         // Additive: hardware-decode-capable codec list (HEVC milestone,
-        // PROTOCOL.md 6.9 / `WireProtocol.hevcCodecWireVersion`) — H.264 is
+        // PROTOCOL.md 6.9) — H.264 is
         // always included (advertised as today, unconditionally); `"hevc"`
         // is added only when `Self.supportsHardwareHEVCDecode` actually
         // proved a real hardware decoder exists, never guessed from OS
@@ -3676,8 +3851,8 @@ final class StreamReceiver: ObservableObject {
         sendUIControl(["type": "gesture", "name": name])
     }
 
-    /// M7 pointer/click messages (pv 5). Callers MUST check
-    /// `macSupportsPointerWire` first — see `PointerGestureEngine` and its
+    /// M7 pointer/click messages. Callers MUST check
+    /// `macSupported` first — see `PointerGestureEngine` and its
     /// use from `iOS/OpenSidecarPhoneApp.swift`'s `VideoView`.
     ///
     /// Absolute cursor move: `x`/`y` normalized [0,1] in video space, no
@@ -3738,10 +3913,10 @@ final class StreamReceiver: ObservableObject {
     }
 
     /// Smart Touch (Experimental) probe — callers MUST check
-    /// `macSupportsSmartTouch` first. `x`/`y` normalized [0,1] in video
+    /// `macSupported` first. `x`/`y` normalized [0,1] in video
     /// space; the reply arrives via `onSmartTouchProbeResult`.
     @MainActor func sendSmartTouchProbe(id: Int, x: Double, y: Double) {
-        guard displayState == .running, macSupportsSmartTouch, remoteInputMayLeave() else { return }
+        guard displayState == .running, macSupported, remoteInputMayLeave() else { return }
         sendUIControl(["type": WireMessage.smartTouchProbe, "id": id, "x": x, "y": y])
     }
 
@@ -3773,7 +3948,7 @@ final class StreamReceiver: ObservableObject {
     /// (M4). Never carries marked/IME-intermediate text — callers commit
     /// only finished text (see `RemoteKeyboardInputView`).
     @MainActor func sendKeyboardText(_ text: String) {
-        guard displayState == .running, macSupportsKeyboardWire, !text.isEmpty, remoteInputMayLeave() else { return }
+        guard displayState == .running, macSupported, !text.isEmpty, remoteInputMayLeave() else { return }
         sendTaggedInput(["type": "keyboard", "action": "text", "text": text])
     }
 
@@ -3843,7 +4018,7 @@ final class StreamReceiver: ObservableObject {
     /// older Mac adds the held ones, so callers gate on
     /// `macSupportsExactKeyModifiers` where that matters.
     @MainActor func sendKeyboardPress(usage: Int, modifiers: [String], exactModifiers: Bool) {
-        guard displayState == .running, macSupportsKeyboardWire, remoteInputMayLeave() else { return }
+        guard displayState == .running, macSupported, remoteInputMayLeave() else { return }
         #if DEBUG
         // 42 = HID usage keyboardDeleteOrBackspace (UIKeyboardHIDUsage's raw
         // value) — this file also compiles into the macOS receiver, which
@@ -3861,14 +4036,14 @@ final class StreamReceiver: ObservableObject {
 
     @MainActor func sendModifier(_ modifier: ControlModifier, down: Bool) {
         guard displayState == .running,
-              macProtocolVersion >= WireProtocol.receiverControlsWireVersion,
+              macSupported,
               remoteInputMayLeave(isRelease: !down) else { return }
         sendTaggedInput(["type": "keyboard", "action": down ? "modifierDown" : "modifierUp",
                              "modifier": modifier.rawValue])
     }
 
     @MainActor func sendCancelActiveInput() {
-        guard macProtocolVersion >= WireProtocol.receiverControlsWireVersion else { return }
+        guard macSupported else { return }
         sendUIControl(["type": "keyboard", "action": "cancel"])
     }
 
@@ -3920,10 +4095,19 @@ final class StreamReceiver: ObservableObject {
     /// `onAllowInputStateChange`, whether or not it matches what was
     /// requested. `false`: releases this session's own grant, always
     /// honored immediately with no Mac decision needed (narrowing is always
-    /// safe). A no-op against an older Mac (pre `allowInputWireVersion`) or
-    /// while disconnected.
+    /// safe). A no-op while disconnected or before the Mac's welcome
+    /// (`macSupported`).
+    #if DEBUG && os(iOS)
+    /// UI tests only (the receiver chrome fixture): answers Request Control and
+    /// Turn Off the way a Mac would, with no Mac.
+    @MainActor var onFixtureAllowInputRequest: ((Bool) -> Void)?
+    #endif
+
     @MainActor func requestAllowInput(_ allowed: Bool) {
-        guard connected, macProtocolVersion >= WireProtocol.allowInputWireVersion else { return }
+        #if DEBUG && os(iOS)
+        if let onFixtureAllowInputRequest { return onFixtureAllowInputRequest(allowed) }
+        #endif
+        guard connected, macSupported else { return }
         sendUIControl(["type": WireMessage.allowInputRequest, "allowed": allowed])
     }
 
@@ -3936,7 +4120,7 @@ final class StreamReceiver: ObservableObject {
 
     @MainActor func requestVideoEnabled(_ enabled: Bool, preserveCaptureMode: Bool = false,
                                         resumeWindow: Bool = false) {
-        guard connected, macSupportsVideoControl else { return }
+        guard connected, macSupported else { return }
         var request: [String: Any] = ["type": WireMessage.videoRequest, "enabled": enabled]
         if !enabled && preserveCaptureMode && macSupportsPreservingCaptureMode {
             request[WireMessage.preserveCaptureMode] = true
@@ -4007,7 +4191,7 @@ final class StreamReceiver: ObservableObject {
         let box = audioPreferredBox
         queue.async { box.set(enabled) }
         if enabled { resumeAudioAfterInterruption(reason: "Audio turned on") }
-        guard connected, macSupportsAudio else { return }
+        guard connected, macSupported else { return }
         sendUIControl(["type": WireMessage.audioRequest, "enabled": enabled])
     }
 
@@ -4032,18 +4216,6 @@ final class StreamReceiver: ObservableObject {
         guard connected else { return }
         Log.info("wakeDebug: promoteInteractiveWake request sent")
         sendUIControl(["type": WireMessage.promoteInteractiveWake])
-    }
-
-    @MainActor func sendNativeAppGesture(kind: NativeAppGestureKind,
-                              phase: NativeAppGesturePhase,
-                              delta: Double) {
-        guard displayState == .running,
-              macProtocolVersion >= WireProtocol.nativeAppGestureWireVersion,
-              remoteInputMayLeave(isRelease: phase == .ended || phase == .cancelled) else { return }
-        sendUIControl(["type": WireMessage.nativeAppGesture,
-                     "kind": kind.rawValue,
-                     "phase": phase.rawValue,
-                     "delta": delta])
     }
 
     /// Retire every decoded/presented frame without forgetting `videoSize`:
@@ -4077,7 +4249,7 @@ final class StreamReceiver: ObservableObject {
     @discardableResult
     func requestDisplayMode(_ mode: ReceiverDisplayMode) -> Bool {
         guard connected,
-              macProtocolVersion >= WireProtocol.displayModeWireVersion,
+              macSupported,
               videoEnabled || mode == .mirror,
               displayModeRequestState.request(mode, leavingWindow: windowModeActive) else { return false }
         pendingDisplayMode = displayModeRequestState.pendingMode
@@ -4152,11 +4324,11 @@ final class StreamReceiver: ObservableObject {
     /// remains the single canonical owner (`SenderController.mirrorDisplayUUID`,
     /// the same setting its own Settings picker writes) — this only requests;
     /// the confirmed state always arrives back via a fresh `mirrorDisplayState`.
-    /// `uuid: nil` requests Auto. A no-op against an older Mac, while
+    /// `uuid: nil` requests Auto. A no-op before the Mac's welcome, while
     /// disconnected, or for a display not in the Mac's own last-reported
     /// inventory (never trust a stale/local UUID the Mac hasn't vouched for).
     @MainActor func requestMirrorDisplaySelection(_ uuid: String?) {
-        guard connected, macProtocolVersion >= WireProtocol.mirrorDisplayWireVersion else { return }
+        guard connected, macSupported else { return }
         let knownUUIDs = Set(mirrorDisplayState?.displays.map(\.uuid) ?? [])
         if let uuid, !knownUUIDs.contains(uuid) { return }
         var dict: [String: Any] = ["type": WireMessage.mirrorDisplayRequest]
@@ -4190,13 +4362,13 @@ final class StreamReceiver: ObservableObject {
 
     /// Requests an Extend display shape change without predicting its
     /// outcome — same request/confirm contract as `requestDisplayMode`. A
-    /// no-op against a Mac below `extendShapeWireVersion`, while
+    /// no-op before the Mac's welcome (`macSupported`), while
     /// disconnected, or with a request already outstanding.
     @MainActor
     @discardableResult
     func requestExtendShape(_ preference: ExtendDisplayShapePreference) -> Bool {
         guard connected,
-              macProtocolVersion >= WireProtocol.extendShapeWireVersion,
+              macSupported,
               extendShapeRequestState.request(preference) else { return false }
         pendingExtendShape = extendShapeRequestState.pending
         var dict = preference.wireFields
@@ -4233,13 +4405,13 @@ final class StreamReceiver: ObservableObject {
 
     /// Requests a receiver-enforced max-FPS change without predicting its
     /// outcome — same request/confirm contract as `requestExtendShape`. A
-    /// no-op against a Mac below `maxFPSWireVersion`, while disconnected, or
+    /// no-op before the Mac's welcome (`macSupported`), while disconnected, or
     /// with a request already outstanding.
     @MainActor
     @discardableResult
     func requestMaxFPS(_ preference: ReceiverMaxFPSPreference) -> Bool {
         guard connected,
-              macProtocolVersion >= WireProtocol.maxFPSWireVersion,
+              macSupported,
               maxFPSRequestState.request(preference) else { return false }
         pendingMaxFPS = maxFPSRequestState.pending
         var dict = preference.wireFields
@@ -4292,7 +4464,7 @@ final class StreamReceiver: ObservableObject {
     /// `exactModifiers`: see `sendKeyboardPress(usage:modifiers:exactModifiers:)`.
     /// The Mac keeps a key's exact flags from its down for its repeats and up.
     @MainActor func sendKeyboardDown(usage: Int, modifiers: [String], isRepeat: Bool, exactModifiers: Bool) {
-        guard displayState == .running, macSupportsKeyboardWire, remoteInputMayLeave() else { return }
+        guard displayState == .running, macSupported, remoteInputMayLeave() else { return }
         sendTaggedInput(ExactKeyModifiersWire.keyMessage(
             action: "down", usage: usage, modifiers: modifiers, isRepeat: isRepeat,
             exactModifiers: exactModifiers && macSupportsExactKeyModifiers))
@@ -4304,7 +4476,7 @@ final class StreamReceiver: ObservableObject {
     }
 
     @MainActor func sendKeyboardUp(usage: Int, modifiers: [String], exactModifiers: Bool) {
-        guard displayState == .running, macSupportsKeyboardWire else { return }
+        guard displayState == .running, macSupported else { return }
         sendTaggedInput(ExactKeyModifiersWire.keyMessage(
             action: "up", usage: usage, modifiers: modifiers,
             exactModifiers: exactModifiers && macSupportsExactKeyModifiers))
@@ -4370,7 +4542,7 @@ final class StreamReceiver: ObservableObject {
     @MainActor
     @discardableResult
     func requestWindowMode() -> Bool {
-        guard connected, macProtocolVersion >= WireProtocol.displayModeWireVersion else { return false }
+        guard connected, macSupported else { return false }
         controlResetGeneration &+= 1
         sendCancelActiveInput()
         sendUIControl(["type": WireMessage.displayModeRequest, "mode": WindowWorkspaceWire.mode])
@@ -4386,14 +4558,16 @@ final class StreamReceiver: ObservableObject {
         return true
     }
 
-    /// Skydive Remote: one microphone frame. False when there is no connection or too many frames
-    /// are still being sent: the frame is dropped, never queued to play late.
-    @MainActor
-    func sendSkydiveMic(_ message: [String: Any]) -> Bool {
-        guard connected, let conn = sendTargetBox.current()?.connection, skydiveMicInFlight.acquire() else { return false }
-        let limit = skydiveMicInFlight
-        sendControl(message, on: conn) { limit.release() }
-        return true
+    /// Skydive Remote: sends microphone frames from the capture queue, not the main thread.
+    /// The sender returns false when there is no connection or too many frames are still
+    /// being sent: the frame is dropped, never queued to play late.
+    func skydiveMicSender() -> @Sendable (_ message: [String: Any]) -> Bool {
+        let box = sendTargetBox, limit = skydiveMicInFlight
+        return { message in
+            guard let conn = box.current()?.connection, limit.acquire() else { return false }
+            Self.sendControl(message, on: conn, sendTargetBox: box) { limit.release() }
+            return true
+        }
     }
 
     /// Every input message is tagged here, whatever sends it (`LockScreenInputTag.messageTypes`).
@@ -5518,25 +5692,9 @@ final class StreamReceiver: ObservableObject {
         }
     }
 
-    /// A pre-pv 21 Mac cannot be asked or declined in-band. It is admitted
-    /// only when this device would accept a background attempt from it
-    /// anyway; otherwise the connection is closed (fail closed).
-    private func admitLegacySenderOrClose() {
-        let peerID = reconnectContext.current().authenticatedPeerIDHint
-        // No resolvable pinned peer (see `handleSessionInvitation`): closed,
-        // never admitted on the global preference alone.
-        if let peerID, ReceiverSessionAdmission.admitsLegacySender(peerID: peerID) {
-            admitSession(invitationID: nil, peerID: peerID)
-        } else {
-            Log.info("sessionInvite: closing legacy sender peer=\(peerID ?? "unknown") reason=policy")
-            let pipeline = self.pipeline
-            Task { await pipeline.disconnectCurrentConnection(reason: .explicitDisconnect) }
-        }
-    }
-
     /// Frames that arrived before admission were decoded but never shown;
     /// ask for a keyframe so a static screen still appears immediately.
-    private func admitSession(invitationID: String?, peerID: String) {
+    private func admitSession(invitationID: String, peerID: String) {
         let wasAdmitted = sessionAdmission.admitted
         sessionAdmission.admit(invitationID: invitationID, peerID: peerID)
         mediaAdmissionGate.set(admitted: sessionAdmission.admitted)
@@ -5616,11 +5774,35 @@ final class StreamReceiver: ObservableObject {
         Log.info("remoteEndpoints: Mac reported \(report.ips.count) address(es), \(report.names.count) name(s)")
     }
 
+    /// `queue` only: Connect from Anywhere set-up from the authenticated, admitted Mac.
+    private func receiveRelayEnroll(_ frame: Data) {
+        guard sessionAdmission.admitted, macTakesRelay,
+              let peerID = reconnectContext.current().authenticatedPeerIDHint,
+              relayEnrollInbound.admit(now: CACurrentMediaTime()),
+              let message = RelayEnrollWire.decode(frame: frame) else { return }
+        Task { @MainActor in RelayReceiverEnrollment.shared.handle(message, peerID: peerID) }
+    }
+
+    /// Connect from Anywhere set-up to `peerID`, only while it is the admitted
+    /// Mac and offered it. Dropped otherwise.
+    func sendRelayEnroll(_ message: RelayEnrollWire.Message, to peerID: String) {
+        let selfBox = self.selfBox
+        queue.async {
+            guard let receiver = selfBox.currentOnQueue(), receiver.sessionAdmission.admitted, receiver.macTakesRelay,
+                  receiver.reconnectContext.current().authenticatedPeerIDHint == peerID else {
+                Log.info("relay: set-up message to \(peerID) not sent — not the connected Mac")
+                return
+            }
+            receiver.sendControl(RelayEnrollWire.message(message))
+        }
+    }
+
     /// New connection: nothing on it is admitted yet, and prompts raised by
     /// the previous connection can no longer be answered.
     private func resetSessionNegotiation() {
         sessionAdmission.beginConnection()
         macTakesRemoteEndpoints = false
+        macTakesRelay = false
         remoteEndpointsConnection &+= 1
         mediaAdmissionGate.set(admitted: sessionAdmission.admitted)
         incomingSessionApprovals = PendingSessionApprovals()
@@ -5825,38 +6007,68 @@ final class StreamReceiver: ObservableObject {
             })
     }
 
+    /// Every remote route this Mac has, for one Connect or recovery attempt:
+    /// the knock (a typed or Tailscale address), Connect from Anywhere's relay,
+    /// or both. With both, the private-network route gets a short head start
+    /// and the relay is asked only if no session arrived meanwhile.
+    private static func requestRemoteRoutes(peerID: String, intent: SessionInvitationIntent, recovering: Bool,
+                                            queue: DispatchQueue, pipeline: ReceiverPipelineActor?,
+                                            completion: (@Sendable (RemoteKnockResult) -> Void)? = nil) {
+        let knockEligible = !RelayConfiguration.relayOnlyForTesting
+            && RemoteEndpointStore.connectRequestEndpoint(forPeerID: peerID, role: .receiverRole) != nil
+        let choice = RelayRouteChoice.decide(knockEligible: knockEligible,
+                                             relayEnrolled: RelayReceiverConnector.isEnrolled(peerID: peerID))
+        @Sendable func relay(_ completion: (@Sendable (RemoteKnockResult) -> Void)?) {
+            guard let pipeline else { completion?(.failed); return }
+            RelayReceiverConnector.connect(
+                peerID: peerID, intent: intent, recovering: recovering, queue: queue,
+                stillNeeded: {
+                    let phase = await pipeline.currentPhase
+                    return phase != .connected && phase != .paused
+                },
+                adopt: { connection in Task { await pipeline.handleIncomingConnection(connection) } },
+                completion: { result in
+                    RemoteKnockOutcomes.record(result, peerID: peerID)
+                    completion?(result)
+                })
+        }
+        switch choice {
+        case .none, .knock:
+            requestRemoteConnect(peerID: peerID, intent: intent, queue: queue, completion: completion)
+        case .relay:
+            Log.info("routeDebug: remote connect-request via relay peer=\(peerID) intent=\(intent.rawValue)")
+            relay(completion)
+        case .knockThenRelay:
+            requestRemoteConnect(peerID: peerID, intent: intent, queue: queue)
+            queue.asyncAfter(deadline: .now() + RelayRouteChoice.knockHeadStart) { relay(completion) }
+        }
+    }
+
+    /// In-stream Retry now, and Home's Connect after a loss: one fresh,
+    /// peer-specific connect. Repairs the listener, then asks the intended Mac
+    /// to dial back (the `cr` advertisement token on the local network, and an
+    /// authenticated knock over a saved Remote route), exactly as Home's
+    /// Connect does. Works after the retries are spent, on a cold launch, with
+    /// Auto-Reconnect off, and mid-run (it joins the run instead of waiting
+    /// out its backoff). It used to re-arm only a listener that was missing,
+    /// so on a Wi-Fi-only pair it sent the Mac nothing.
     func reconnectNow() {
         let pendingDisconnectFinishBox = self.pendingDisconnectFinishBox
         let pipeline = self.pipeline
         let queue = self.queue
         let selfBox = self.selfBox
-        let reconnectContext = self.reconnectContext
         queue.async {
             pendingDisconnectFinishBox.callIfPresent()
             Task {
                 let phase = await pipeline.currentPhase
-                if phase == .peerDisconnected {
-                    // Fresh explicit intent after the Mac ended the session:
-                    // the same single path Home → Connect uses.
-                    Log.info("connectDebug: peerDisconnected reconnect -> requestConnect")
-                    queue.async {
-                        selfBox.currentOnQueue()?.requestConnect()
-                    }
-                    return
-                }
-                guard phase == .reconnectFailed || phase == .disconnected else { return }
-                Log.info("manual reconnect requested")
-                let request = ManualConnectRequest(peerID: nil)
-                reconnectContext.update {
-                    $0.peerIsIncompatible = false
-                    $0.manualConnectRequest = request
-                }
-                await pipeline.requestManualReconnectTransition(requestID: request.id)
-                // If the listener is healthy, `armReconnect` (fired reactively)
-                // won't rebuild it. A manual retry is explicitly a user asking
-                // to un-stick a broken state, so force a rebind.
+                guard phase == .peerDisconnected || phase == .reconnectFailed || phase == .disconnected
+                    || phase == .reconnecting else { return }
+                let peer = await pipeline.intendedPeerID
+                Log.info("connectDebug: retry phase=\(phase.rawValue) peer=\(peer == nil ? "none" : "intended")")
                 queue.async {
-                    selfBox.currentOnQueue()?.ensureTLSListening()
+                    guard let receiver = selfBox.currentOnQueue() else { return }
+                    receiver.refreshListenerForRecovery(reason: "retry")
+                    if let peer { receiver.connectPrimary(peerID: peer) } else { receiver.requestConnect() }
                 }
             }
         }
@@ -6208,6 +6420,7 @@ final class StreamReceiver: ObservableObject {
                     decoderRef.get()?.enqueueDecode(box, generation: generation, captureMs: captureMs)
                 },
                 decodedFrameReady: { box, generation, captureMs in
+                    RecoveryTimeline.shared.frame()
                     queue.async {
                         #if DEBUG
                         telemetry.incrementDebugDecodedCount()
@@ -6256,7 +6469,11 @@ final class StreamReceiver: ObservableObject {
                             send()
                         }
                     }
-                }),
+                },
+                // The direct-display path (the default renderer, and the one
+                // Picture in Picture uses): the picture is back for the
+                // recovery timing, as `decodedFrameReady` says on the Metal path.
+                framePresented: { RecoveryTimeline.shared.frame() }),
             diagnostics: diagnostics)
     }
 
@@ -6408,19 +6625,27 @@ final class StreamReceiver: ObservableObject {
                 }
             },
             requestRemoteConnect: { peerID, intent in
-                queue.async { Self.requestRemoteConnect(peerID: peerID, intent: intent, queue: queue) }
+                queue.async {
+                    Self.requestRemoteRoutes(peerID: peerID, intent: intent, recovering: intent == .automatic,
+                                             queue: queue, pipeline: pipelineBox.current())
+                }
             },
             remoteRecoveryEligible: { peerID in
-                RemoteEndpointStore.connectRequestEndpoint(forPeerID: peerID, role: .receiverRole) != nil
-                    && TrustStore.receiverRole.pin(peerID: peerID) != nil
+                TrustStore.receiverRole.pin(peerID: peerID) != nil
+                    && (RemoteEndpointStore.connectRequestEndpoint(forPeerID: peerID, role: .receiverRole) != nil
+                        || RelayReceiverConnector.isEnrolled(peerID: peerID))
             },
             remoteRecoveryKnock: { peerID, completion in
                 queue.async {
-                    Self.requestRemoteConnect(peerID: peerID, intent: .automatic, queue: queue, completion: completion)
+                    Self.requestRemoteRoutes(peerID: peerID, intent: .automatic, recovering: true, queue: queue,
+                                             pipeline: pipelineBox.current(), completion: completion)
                 }
             },
             macVisibleLocally: { peerID in
                 localMacVisibility.isVisible(peerID: peerID)
+            },
+            relayEnrolled: { peerID in
+                RelayReceiverConnector.isEnrolled(peerID: peerID)
             },
             resolvePinnedPeerID: { connection in
                 Self.resolveAuthenticatedPeerID(from: connection)
@@ -6632,6 +6857,15 @@ final class StreamReceiver: ObservableObject {
     @MainActor func applyUISessionSnapshot(_ snapshot: ReceiverSessionState) {
         let endsLiveInput = session.allowsLiveInput && !snapshot.allowsLiveInput
         session = snapshot
+        let awaiting = ReceiverRecoveryPresentation.awaitingAfter(snapshot, awaiting: awaitingFrameAfterRecovery)
+        if awaiting != awaitingFrameAfterRecovery {
+            awaitingFrameAfterRecovery = awaiting
+            if awaiting {
+                // The next presented frame (from the new connection) ends the wait.
+                let selfBox = self.selfBox
+                queue.async { selfBox.currentOnQueue()?.awaitingFreshFrame = true }
+            }
+        }
         // A pause, recovery or end: nothing started before it carries on afterwards.
         if endsLiveInput { controlResetGeneration &+= 1 }
     }
@@ -6642,6 +6876,7 @@ final class StreamReceiver: ObservableObject {
     /// `private(set)`-admitting shape as `applyUISessionSnapshot` above.
     @MainActor func applyAuthenticatedPeerIDUpdate(_ peerID: String?) {
         authenticatedPeerID = peerID
+        if let peerID, sessionMacPeerID != peerID { sessionMacPeerID = peerID }
     }
 
     @MainActor func applySessionNegotiationUpdate(pendingApproval: PendingSessionApproval?, awaitingSenderName: String?) {
@@ -6761,6 +6996,7 @@ final class StreamReceiver: ObservableObject {
     // no-policy shape as `applyUISessionSnapshot`/`applyConnectedUIMirrorFields`.
 
     @MainActor func applyLastForgottenPeerIDUpdate(_ peerID: String) {
+        if sessionMacPeerID == peerID { sessionMacPeerID = nil }
         lastForgottenPeerID = peerID
     }
 
@@ -6837,9 +7073,6 @@ final class StreamReceiver: ObservableObject {
 
     @MainActor func applyMacProtocolVersionUpdate(_ macPV: Int) {
         macProtocolVersion = macPV
-        if macPV < WireProtocol.videoControlWireVersion {
-            videoEnabled = true
-        }
     }
 
     @MainActor func applyPeerSignalUpdate(_ signal: PeerUpdateSignal) {
@@ -6912,7 +7145,12 @@ final class StreamReceiver: ObservableObject {
         lockScreenInputRefusal = (refusal, (lockScreenInputRefusal?.sequence ?? 0) &+ 1)
     }
 
+    @MainActor func applyLocalNetworkAvailable(_ available: Bool) {
+        if localNetworkAvailable != available { localNetworkAvailable = available }
+    }
+
     @MainActor func applyFreshFrameSinceVideoReset(_ fresh: Bool) {
+        if fresh, awaitingFrameAfterRecovery { awaitingFrameAfterRecovery = false }
         if freshFrameSinceVideoReset != fresh { freshFrameSinceVideoReset = fresh }
     }
 

@@ -69,6 +69,32 @@ ignore Touch Style.
 | Two-finger tap, then hold and move | Right-button drag | Right-button drag | Right-button drag |
 | Two-finger pan | Scroll | Scroll | Scroll |
 
+**Simulator** (a fourth Touch Style, for the Simulator app on the Mac): a finger presses
+at once, drags and releases where it lifts, so a swipe scrolls the simulated app. A
+cancelled touch releases where it was, and a touch off the picture presses nothing. A
+second finger lifts the simulated one, so two fingers stay Mac scroll and local zoom.
+It sends ordinary mouse events, not native multi-touch.
+
+Settings ▸ Gestures opens with **Mac Gestures**: each three-finger gesture (Mission
+Control, App Exposé, next and previous Space, Spotlight, Show Desktop, Launchpad), how
+to make it, and a Send button that does the same. Its footer says whether two-finger
+pinch zooms only your view, zooms in the Mac's app or is off. With VoiceOver, the Mac
+screen's actions include Mission Control, App Exposé, the Spaces and Show Desktop.
+
+**Full Screen** (touch and hold Settings ▸ Full Screen) hides the control trays, the
+window rail and the Skydive launcher for this session; Talk stays where it was and an
+"Exit Full Screen" capsule stays at the top. Session Actions also shows the Mac's
+closed-lid readiness ("Ready to close the lid" or the first thing to fix).
+
+**Paste to Mac**: the keyboard strip's Paste button (and the system paste) opens a
+review sheet showing where the text goes. One plain line can be typed at once; text
+with line breaks, tabs or control characters must be made one line or put on the Mac's
+clipboard instead. Up to 2,000 characters. Return is never pressed for you.
+
+**Dropping files**: drop files from Files or another app on the Remote Finder to upload
+them into the open folder, if the Mac allows uploads there. Up to 50 items and 4 GB per
+drop, with the usual progress, conflicts and cancel. Nothing is opened or run.
+
 ## Multi-finger gestures and the view
 
 | Control | iPhone | iPad | Android | Mac Receiver |

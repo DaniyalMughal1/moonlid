@@ -11,6 +11,10 @@ enum RoutePriority {
         case .remote: return 2
         }
     }
+
+    /// Connect from Anywhere: reported as route Remote, but any other route
+    /// for the same peer, a private-network Remote included, is better.
+    static let relayTier = 3
 }
 
 /// The single source of truth for what should happen when a connection

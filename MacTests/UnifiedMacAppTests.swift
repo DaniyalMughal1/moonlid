@@ -173,7 +173,7 @@ final class UnifiedMacAppTests: XCTestCase {
         // TCC grants, Keychain group and pairing never mix with MeowDisplay's,
         // and no update feed, so no MeowDisplay release can replace it.
         XCTAssertTrue(sender.contains("PRODUCT_BUNDLE_IDENTIFIER: ${BUNDLE_ID_PREFIX}.mac\n"),
-                      "TCC grants, Keychain group and Sparkle all key on this id")
+                      "TCC grants and the Keychain group key on this id")
         XCTAssertFalse(sender.contains("com.raisecaterror.meowdisplay"), "the fork never claims MeowDisplay's id")
         XCTAssertTrue(sender.contains("deploymentTarget: \"14.0\""))
         XCTAssertFalse(sender.contains("SUFeedURL:"), "the fork's app has no update feed")

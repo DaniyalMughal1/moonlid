@@ -8,52 +8,6 @@ import XCTest
 /// delegates to `MirrorUnavailableOfferPolicy`.
 final class MirrorUnavailableOfferPolicyTests: XCTestCase {
 
-    func testMirrorUnavailableWireVersionIsFixedAt17() {
-        XCTAssertEqual(WireProtocol.mirrorUnavailableWireVersion, 17)
-    }
-
-    // See StreamingPriorityTests' matching comment — that canary now points
-    // here.
-    /// Pinned to the version `mirrorUnavailable` actually introduced — not
-    /// `WireProtocol.version`, which has since moved on with later features
-    /// (e.g. `sessionScopedInputConsentWireVersion` at 18).
-    func testMirrorUnavailableWireVersionIsSeventeen() {
-        XCTAssertEqual(WireProtocol.mirrorUnavailableWireVersion, 17)
-    }
-
-    // MARK: - shouldOffer (headless Mirror -> one offer; old receiver -> clean failure)
-
-    /// Headless (no usable physical display) + a receiver that understands
-    /// the offer -> offer instead of failing immediately.
-    func testHeadlessWithSupportingReceiverOffers() {
-        XCTAssertTrue(MirrorUnavailableOfferPolicy.shouldOffer(
-            hasUsablePhysicalDisplay: false,
-            receiverProtocolVersion: WireProtocol.mirrorUnavailableWireVersion))
-    }
-
-    /// A physical display exists — Mirror should just work; never offer
-    /// regardless of receiver version.
-    func testUsablePhysicalDisplayNeverOffers() {
-        XCTAssertFalse(MirrorUnavailableOfferPolicy.shouldOffer(
-            hasUsablePhysicalDisplay: true,
-            receiverProtocolVersion: WireProtocol.mirrorUnavailableWireVersion))
-    }
-
-    /// Old receiver -> existing clean Mirror failure behavior: even
-    /// headless, a receiver below the wire version this offer introduced
-    /// must never be offered one it cannot understand.
-    func testOldReceiverNeverOffersEvenWhenHeadless() {
-        XCTAssertFalse(MirrorUnavailableOfferPolicy.shouldOffer(
-            hasUsablePhysicalDisplay: false,
-            receiverProtocolVersion: WireProtocol.mirrorUnavailableWireVersion - 1))
-    }
-
-    func testHeadlessWithNewerReceiverStillOffers() {
-        XCTAssertTrue(MirrorUnavailableOfferPolicy.shouldOffer(
-            hasUsablePhysicalDisplay: false,
-            receiverProtocolVersion: WireProtocol.mirrorUnavailableWireVersion + 1))
-    }
-
     // MARK: - isOfferStillPending (stale generation / timeout / teardown / Cancel/Disconnect)
 
     /// Exactly one pending offer per authenticated connection generation,
@@ -108,18 +62,6 @@ final class MirrorUnavailableOfferPolicyTests: XCTestCase {
         XCTAssertFalse(MirrorUnavailableOfferPolicy.isOfferStillPending(
             offerGeneration: offerGeneration, sessionGeneration: originalGeneration, sessionIsLive: true),
             "the original offer generation must not still be considered pending once cleared")
-    }
-
-    // MARK: - Current-version receivers (MacReceiver no longer caps its pv)
-
-    /// MacReceiver now presents the "Use Extend?" offer, so it advertises the
-    /// full `WireProtocol.version` (the same value in hello and both Bonjour
-    /// TXT records). A receiver at that version must be offered Extend when
-    /// the sender is headless.
-    func testCurrentVersionReceiverIsOfferedExtendWhenHeadless() {
-        XCTAssertGreaterThanOrEqual(WireProtocol.version, WireProtocol.mirrorUnavailableWireVersion)
-        XCTAssertTrue(MirrorUnavailableOfferPolicy.shouldOffer(
-            hasUsablePhysicalDisplay: false, receiverProtocolVersion: WireProtocol.version))
     }
 
     // MARK: - canEnterMirror (Mirror requires a physical display; Extend does not)

@@ -317,8 +317,9 @@ struct SessionRow: View {
             }
             .controlSize(.small)
             .disabled(!session.canPauseOrResume)
+            // Until its hello the receiver's version is `assumedWhenAbsent`.
             if session.deviceKind != "Mac",
-               session.receiverProtocolVersion >= WireProtocol.receiverControlsWireVersion {
+               session.receiverProtocolVersion >= WireProtocol.minSupportedPeer {
                 Menu {
                     Toggle("Show Control Tray", isOn: Binding(
                         get: { session.receiverTrayEnabled },

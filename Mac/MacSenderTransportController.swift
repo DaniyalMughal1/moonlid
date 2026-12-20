@@ -196,11 +196,6 @@ final class MacSenderTransportController: @unchecked Sendable {
         connection = nil
     }
 
-    func resetPathClassificationForRedial() {
-        dispatchPrecondition(condition: .onQueue(queue))
-        currentPathDirectLink = false
-    }
-
     func markNotReady() {
         dispatchPrecondition(condition: .onQueue(queue))
         connectionReady = false
@@ -307,6 +302,10 @@ final class MacSenderTransportController: @unchecked Sendable {
     private func reportRoute(for conn: NWConnection, path: NWPath, transport: SenderTransport) {
         dispatchPrecondition(condition: .onQueue(queue))
         guard connection === conn, connectionReady else { return }
+        if case .relay = transport {
+            reportRelayRoute(for: conn, loopbackPath: path)
+            return
+        }
         let peerDevice = delegate?.transportPeerDeviceKind()
         refreshDirectLinkClassification(for: conn, transport: transport, peerDevice: peerDevice)
 
@@ -343,6 +342,39 @@ final class MacSenderTransportController: @unchecked Sendable {
         currentPathCost = (path.isExpensive, path.isConstrained)
         let sink = statusSink
         Task { @MainActor in sink.publishTransportPath(route, description: description) }
+    }
+
+    /// Connect from Anywhere: the dial's literal path is loopback (the relay
+    /// adapter), which would read as USB, wired and free. The route is Remote
+    /// (Remote labels), and cost comes from
+    /// the relay's outer path: cellular stays cellular.
+    private func reportRelayRoute(for conn: NWConnection, loopbackPath: NWPath) {
+        let port = RelayRouteRegistry.port(of: loopbackPath.remoteEndpoint ?? conn.endpoint)
+        let outer = RelayRouteRegistry.shared.outerPath(port: port)
+        currentPathDirectLink = false
+        currentPathUsesWiFi = false
+        // No outer path yet: unknown, never the loopback leg's "wired, free".
+        let flags = outer.map(NetworkCost.PathFlags.init(path:)) ?? NetworkCost.PathFlags()
+        let costReport = NetworkCost.endpointReport(flags, reachability: .remote)
+        if costReport != currentCostReport || currentRoute != .remote {
+            routeEpochValue &+= 1
+        }
+        currentCostReport = costReport
+        currentRoute = .remote
+        currentPathCost = (outer?.isExpensive ?? true, outer?.isConstrained ?? false)
+        Log.info("connection path to \(endpointName): relay outer="
+            + "\(outer?.availableInterfaces.map(\.name).joined(separator: ",") ?? "?")"
+            + " expensive=\(outer?.isExpensive ?? true) constrained=\(outer?.isConstrained ?? false)")
+        let sink = statusSink
+        Task { @MainActor in sink.publishTransportPath(.remote, description: .relayed) }
+    }
+
+    /// The relay's outer path changed (Wi-Fi ↔ cellular): re-cost the live route.
+    func relayOuterPathChanged() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard let conn = connection, connectionReady, let path = conn.currentPath,
+              case .relay? = delegate?.transportDialingContext().transport else { return }
+        reportRelayRoute(for: conn, loopbackPath: path)
     }
 
     /// Checks the live path for a direct Thunderbolt cable. Tests replace it.

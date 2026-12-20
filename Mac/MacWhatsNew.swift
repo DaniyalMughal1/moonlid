@@ -13,8 +13,7 @@ enum MacWhatsNew {
     /// The release whose notes wait after an update; nil once seen.
     private(set) static var pending: String?
 
-    /// At launch, before Sparkle marks this launch (`AppPresentationStore.previousLaunchMarkers`
-    /// tell an update from a fresh install).
+    /// At launch (`AppPresentationStore.previousLaunchMarkers` tell an update from a fresh install).
     static func evaluateAtLaunch(defaults: UserDefaults = .standard) {
         // A unit-test host launch is neither an update nor an install.
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
@@ -27,14 +26,13 @@ enum MacWhatsNew {
     private static var yieldTimer: Timer?
 
     /// Nothing that must not wait behind the notes: no device asking (pairing, a session or
-    /// control request), this Mac isn't being used as a display, and no update is being checked
-    /// for or installed. A connected session is fine: it runs in its own windows.
+    /// control request) and this Mac isn't being used as a display. A connected session is
+    /// fine: it runs in its own windows.
     static var isCalm: Bool {
         let c = SenderController.shared
         return !c.receiverModeEnabled
             && c.pairingPrompt.pending == nil && c.pairingPrompt.confirmedLocally == nil
             && c.sessionApprovalPrompt.approvals.entries.isEmpty && c.inputControlPrompt.pending == nil
-            && MacSettingsWindow.updater?.updater.sessionInProgress != true
     }
 
     private static func stopYieldTimer() {

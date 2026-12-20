@@ -55,15 +55,6 @@ final class StreamingPriorityTests: XCTestCase {
         XCTAssertEqual(reloaded, .auto)
     }
 
-    // MARK: - Wire-version currency
-
-    // Superseded as "the current version" by mirrorUnavailableWireVersion
-    // (17) at a later milestone — see MirrorUnavailableOfferPolicyTests for
-    // that canary now.
-    func testStreamingPriorityWireVersionIsFixedAt16() {
-        XCTAssertEqual(WireProtocol.streamingPriorityWireVersion, 16)
-    }
-
     // MARK: - Persistence survives reload
 
     func testPersistedPrioritySurvivesReload() {

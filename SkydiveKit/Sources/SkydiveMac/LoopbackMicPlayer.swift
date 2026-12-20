@@ -110,7 +110,9 @@ public final class LoopbackMicPlayer: @unchecked Sendable {
     public let deviceUID: String
     private let queue = DispatchQueue(label: "SkydiveRemote.loopback", qos: .userInteractive)
     private var output: LoopbackOutput?
+    /// Queue only. Asleep (`pumpIdle`) while nothing plays and nothing waits; a frame wakes it.
     private var tick: DispatchSourceTimer?
+    private var pumpIdle = false
     private var jitter = JitterBuffer()
     private var decoder: OpusFrameDecoder?
     private var decoderGeneration: UInt32?
@@ -118,6 +120,13 @@ public final class LoopbackMicPlayer: @unchecked Sendable {
     private var playout = LoopbackPlayout(deviceCycleSeconds: 512 / 48_000)
     private var lastAudioAt = Date.distantPast
     private let levelState = OSAllocatedUnfairLock(initialState: Float(0))
+    /// The press whose frames may come straight from the network queue (`receiveRouted`).
+    private let route = OSAllocatedUnfairLock<Route?>(initialState: nil)
+
+    private struct Route: Equatable, Sendable {
+        let session: String
+        let generation: UInt32
+    }
 
     /// Peak of the audio the loopback device actually took, over the last ~100 ms.
     public var level: Float { levelState.withLock { $0 } }
@@ -129,22 +138,24 @@ public final class LoopbackMicPlayer: @unchecked Sendable {
     /// Checks the device and prepares output-only playback. Nothing plays yet.
     public func start() throws {
         let prepared = try LoopbackOutput(uid: deviceUID)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.setEventHandler { [weak self] in self?.pump() }
         queue.sync {
             output = prepared
             playout = LoopbackPlayout(deviceCycleSeconds: prepared.cycleSeconds)
+            tick = timer
+            pumpIdle = false
+            timer.schedule(deadline: .now(), repeating: Self.pumpInterval, leeway: .milliseconds(1))
+            timer.resume()
         }
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(5), leeway: .milliseconds(1))
-        timer.setEventHandler { [weak self] in self?.pump() }
-        timer.resume()
-        tick = timer
         SkydiveLog.audio.info("loopback player ready on \(prepared.device.name, privacy: .public) at \(Int(prepared.sampleRate)) Hz")
     }
 
     public func stop() {
-        tick?.cancel()
-        tick = nil
+        closeRoute()
         queue.sync {
+            tick?.cancel()
+            tick = nil
             output?.stop()
             output = nil
             jitter.reset()
@@ -156,6 +167,32 @@ public final class LoopbackMicPlayer: @unchecked Sendable {
 
     /// Hands a packet already accepted by `MacMicGate`.
     public func receive(_ packet: MicPacket) {
+        enqueue(packet)
+    }
+
+    /// The main actor is playing `generation` from `session`: its next frames may come
+    /// straight from the network queue, without waiting behind the main thread.
+    public func openRoute(session: String, generation: UInt32) {
+        route.withLock { $0 = Route(session: session, generation: generation) }
+    }
+
+    /// Frames go through the main actor again (it decides again what each one is for).
+    public func closeRoute() {
+        route.withLock { $0 = nil }
+    }
+
+    /// From the network queue: plays the frame if its press is routed here (never an end of
+    /// stream). False otherwise: the caller hands it to the main actor as before.
+    public func receiveRouted(_ packet: MicPacket, session: String) -> Bool {
+        guard !packet.endOfStream else { return false }
+        return route.withLock { open in
+            guard open == Route(session: session, generation: packet.generation) else { return false }
+            enqueue(packet)
+            return true
+        }
+    }
+
+    private func enqueue(_ packet: MicPacket) {
         queue.async { [weak self] in
             guard let self else { return }
             if self.decoderGeneration != packet.generation {
@@ -163,20 +200,48 @@ public final class LoopbackMicPlayer: @unchecked Sendable {
                 self.decoderGeneration = packet.generation
             }
             self.jitter.insert(packet)
+            self.wakePump()
         }
     }
 
-    /// Silences the feed at once: empties the jitter buffer and what's queued, and stops the device.
-    public func silence(_ reason: String = "silenced") {
+    /// One-hold Talk: the pre-roll for `generation` follows, in order, all at
+    /// once. Let it play in full rather than trim it (bounded).
+    public func receivePreRoll(_ packets: [MicPacket]) {
+        guard let first = packets.first else { return }
+        let seconds = Double(packets.count) * 0.020
         queue.async { [weak self] in
             guard let self else { return }
-            self.jitter.reset()
-            self.decoder = nil
-            self.decoderGeneration = nil
-            self.output?.clear()
-            self.stopOutput(reason: reason)
-            self.levelState.withLock { $0 = 0 }
+            if self.decoderGeneration != first.generation {
+                self.decoder = try? OpusFrameDecoder()
+                self.decoderGeneration = first.generation
+            }
+            self.jitter.allowBacklog(seconds, forGeneration: first.generation)
+            for packet in packets { self.jitter.insert(packet) }
+            self.wakePump()
         }
+    }
+
+    /// Silences the feed at once: empties the jitter buffer and what's queued, and stops the
+    /// device. Closes the route in the same step, so no routed frame lands after it.
+    public func silence(_ reason: String = "silenced") {
+        route.withLock { open in
+            open = nil
+            queue.async { [weak self] in
+                guard let self else { return }
+                self.jitter.reset()
+                self.decoder = nil
+                self.decoderGeneration = nil
+                self.output?.clear()
+                self.stopOutput(reason: reason)
+                self.levelState.withLock { $0 = 0 }
+            }
+        }
+    }
+
+    /// Seconds of speech received but not yet played: what the jitter buffer holds plus what
+    /// the device still has queued. Packets handed over before this call are counted.
+    public func pendingSeconds() -> TimeInterval {
+        queue.sync { Double(jitter.bufferedFrames) * LoopbackPlayout.frameSeconds + (output?.bufferedSeconds ?? 0) }
     }
 
     public func report() -> LoopbackMicReport {
@@ -187,7 +252,26 @@ public final class LoopbackMicPlayer: @unchecked Sendable {
         }
     }
 
+    static let pumpInterval = DispatchTimeInterval.milliseconds(Int(LoopbackPlayout.pumpSeconds * 1000))
+
+    /// Queue only. The pump was asleep and a frame arrived: back to every 5 ms.
+    private func wakePump() {
+        guard pumpIdle, let tick else { return }
+        pumpIdle = false
+        tick.schedule(deadline: .now(), repeating: Self.pumpInterval, leeway: .milliseconds(1))
+    }
+
+    /// Queue only. Nothing is playing and nothing is waiting (the device stops a second after
+    /// the last audio): stop waking 200 times a second until the next frame.
+    private func sleepPumpIfIdle() {
+        guard !pumpIdle, output?.isRunning != true, jitter.bufferedFrames == 0, let tick else { return }
+        pumpIdle = true
+        levelState.withLock { $0 = 0 }
+        tick.schedule(deadline: .distantFuture, repeating: .never)
+    }
+
     private func pump() {
+        defer { sleepPumpIfIdle() }
         guard var output else { return }
         if output.needsRebuild {
             // The device's rate or layout changed (or it went away): start over on its current format.
@@ -242,5 +326,24 @@ public final class LoopbackMicPlayer: @unchecked Sendable {
         } catch {
             problem = error.localizedDescription
         }
+    }
+}
+
+/// The Mac's current loopback player, for the network queue: a phone's frames for a press
+/// that is already playing go straight to it (`LoopbackMicPlayer.receiveRouted`). Anything
+/// else, and every frame while no route is open, goes through the main actor as before.
+public final class LoopbackMicRoute: Sendable {
+    private let player = OSAllocatedUnfairLock<LoopbackMicPlayer?>(initialState: nil)
+
+    public init() {}
+
+    public func set(_ current: LoopbackMicPlayer?) {
+        player.withLock { $0 = current }
+    }
+
+    /// From the network queue, for a `skydiveMic` message of `session`. True when it was played.
+    public func play(_ message: [String: Any], session: String) -> Bool {
+        guard let current = player.withLock({ $0 }), let packet = SkydiveEnvelope.micPacket(message) else { return false }
+        return current.receiveRouted(packet, session: session)
     }
 }

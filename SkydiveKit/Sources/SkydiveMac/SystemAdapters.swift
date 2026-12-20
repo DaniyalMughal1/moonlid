@@ -286,20 +286,23 @@ public final class LidMonitor {
 
 // MARK: Heartbeat
 
-/// Writes a heartbeat for the independent recovery agent for as long as the host runs.
+/// Writes a heartbeat for the independent recovery agent while it runs (`start`, `pause`).
 @MainActor
 public final class HostHeartbeatWriter {
     public struct Details: Sendable {
         public var availability: HeartbeatAvailability?
         public var sleepDisabledByHost: Bool?
-        public init(availability: HeartbeatAvailability?, sleepDisabledByHost: Bool?) {
+        public var relaunchAfterCrash: Bool?
+        public init(availability: HeartbeatAvailability?, sleepDisabledByHost: Bool?, relaunchAfterCrash: Bool? = nil) {
             self.availability = availability
             self.sleepDisabledByHost = sleepDisabledByHost
+            self.relaunchAfterCrash = relaunchAfterCrash
         }
     }
 
     public let fileURL: URL
     private var timer: Timer?
+    private var paused = false
     private let sessionID: () -> UUID?
     private let details: () -> Details
 
@@ -322,10 +325,22 @@ public final class HostHeartbeatWriter {
 
     public func start() {
         guard timer == nil else { return }
+        paused = false
         beat(cleanExit: false)
         timer = Timer.scheduledTimer(withTimeInterval: HostHealthPolicy.beatInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.beat(cleanExit: false) }
         }
+    }
+
+    /// Nothing is watching (the recovery helper is off): one beat that reads like a clean quit,
+    /// so a helper switched on later leaves this running app alone, then no more writes.
+    /// `start` resumes.
+    public func pause() {
+        timer?.invalidate()
+        timer = nil
+        guard !paused else { return }
+        paused = true
+        beat(cleanExit: true)
     }
 
     /// Clean quit after everything owned was restored.
@@ -340,7 +355,8 @@ public final class HostHeartbeatWriter {
         let beat = HostHeartbeat(pid: ProcessInfo.processInfo.processIdentifier, bootSessionID: BootSession.current(),
                                  sessionID: sessionID(), beatAt: Date(), cleanExit: cleanExit,
                                  hostPath: Bundle.main.executablePath,
-                                 availability: details.availability, sleepDisabledByHost: details.sleepDisabledByHost)
+                                 availability: details.availability, sleepDisabledByHost: details.sleepDisabledByHost,
+                                 relaunchAfterCrash: details.relaunchAfterCrash)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(beat) else { return }

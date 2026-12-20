@@ -386,7 +386,6 @@ enum WindowFrameSetter {
         }
 
         // 4. Right before the first write: still allowed, nothing in the way, and still that window there.
-        if PrivacyShieldWindows.isUnlocking { return .privacyShield }
         guard job.stillAllowed() else { return .control }
         if MissionControlMonitor.shared.isOpen { return .missionControl }
         guard let now = frame(window), WindowFrameGeometry.matches(now, bounds),

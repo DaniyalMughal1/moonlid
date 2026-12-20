@@ -139,6 +139,8 @@ public struct AudioRouteInfo: Equatable, Sendable {
 
 public enum PhoneMicStop: String, Codable, Sendable {
     case userMuted, routeChanged, interruption, backgrounded, macLocked, disconnected, timeout, revoked, wrongRoute, released
+    /// One-hold Talk: the Mac ended the press (`talkStatus` says why). Only sent to a Mac that speaks `.focusedTalk`.
+    case macStopped
 
     public var message: String {
         switch self {
@@ -152,6 +154,7 @@ public enum PhoneMicStop: String, Codable, Sendable {
         case .revoked: "The Mac turned off microphone access"
         case .wrongRoute: "The selected microphone isn't active; not using another one"
         case .released: "Muted"
+        case .macStopped: "Stopped by the Mac"
         }
     }
 }

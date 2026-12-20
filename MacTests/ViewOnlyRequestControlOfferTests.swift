@@ -4,7 +4,7 @@ import XCTest
 /// was blocked. A session that settles view only now offers it once, unasked, and never sends a
 /// request by itself; every Mac policy stays the Mac's.
 final class ViewOnlyRequestControlOfferTests: XCTestCase {
-    private let pv = WireProtocol.allowInputWireVersion
+    private let pv = WireProtocol.version
 
     private func live() -> ReceiverInputPrompt {
         var prompt = ReceiverInputPrompt()
@@ -19,9 +19,9 @@ final class ViewOnlyRequestControlOfferTests: XCTestCase {
                                                          macLocked: false, userTurnedOff: false))
         XCTAssertFalse(ReceiverInputPrompt.offersViewOnly(sessionLive: false, macPV: pv, macState: .off,
                                                           macLocked: false, userTurnedOff: false), "not live")
-        XCTAssertFalse(ReceiverInputPrompt.offersViewOnly(sessionLive: true, macPV: pv - 1, macState: .off,
-                                                          macLocked: false, userTurnedOff: false),
-                       "an older Mac never reports a decision to answer")
+        XCTAssertFalse(ReceiverInputPrompt.offersViewOnly(sessionLive: true, macPV: WireProtocol.assumedWhenAbsent,
+                                                          macState: .off, macLocked: false, userTurnedOff: false),
+                       "nothing to answer before the Mac's welcome")
         XCTAssertFalse(ReceiverInputPrompt.offersViewOnly(sessionLive: true, macPV: pv, macState: .off,
                                                           macLocked: true, userTurnedOff: false),
                        "the locked cover has its own steps")

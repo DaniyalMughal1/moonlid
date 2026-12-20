@@ -1221,11 +1221,8 @@ still supports). Sent in response to every `hello`. A receiver whose own
 `pv` policy is not met by the sender (`welcome.pv < ` its minimum) is the
 only party that can detect an outdated sender and SHOULD tell its user to
 update the sender. A receiver that never gets a `welcome` at all is talking
-to a pre-pv-2 sender and MUST assume sender `pv` 1. An optional boolean
-`privacyShield` says whether the Mac covers its own screens while this
-receiver is connected (on by default for remote connections, off for local
-ones); receivers show it briefly after each connection and ignore it when
-absent. An optional string `user` (at most 64 characters) is the
+to a pre-pv-2 sender and MUST assume sender `pv` 1. An optional string
+`user` (at most 64 characters) is the
 full name of the person signed in on the Mac, so receivers can tell
 same-named Macs apart; the Mac's owner can turn it off. It is only ever
 sent here, inside the authenticated session, never in discovery. Receivers
@@ -1823,7 +1820,7 @@ rounded to 0.1, and `d`, the id of the listed display it is on (left out when
 on none). At most 10 per second and only when `x`, `y` or `d` changed since the
 last one; the first one follows the watch at once. The watch ends on `on: false`,
 on disconnect, when the session is paused, Video Off, or not admitted, when the
-Mac's content is hidden (lock, Privacy Shield), and 120 s after the last
+Mac's content is hidden (lock), and 120 s after the last
 `on: true`. A receiver ignores a message with a missing or non-finite `x` or
 `y`, and reads a missing or invalid `d` as "no display". Neither message
 has a reply and neither needs control.
@@ -1850,8 +1847,7 @@ any device, only while the window is still exactly where that `fill` left it.
 The Mac acts only when all of these hold: the session is admitted and has
 control (Allow Input on, a grant for this connection, capture allows input),
 checked when the message arrives and again, without side effects, right
-before the first write (also not while the Privacy Shield asks for the
-password or Mission Control is open); the window is listed to this session
+before the first write (also not while Mission Control is open); the window is listed to this session
 with that `gen`, shown in one of this receiver's panes, on screen, not in
 Stage Manager's strip; the window server still lists that id for the same
 app (pid), as a normal on-screen window, with no other on-screen window of
@@ -1870,7 +1866,7 @@ limits; restorable), `alreadyFilled` (nothing moved), `restored`,
 nothing moved and the old size is forgotten), `displayChanged` (less than
 half of the old frame is on a connected display; nothing moved), `stale`,
 `ambiguous`, `notResizable`, `fullScreen`, `offscreen` (minimized, hidden or
-on another Space), `stageStrip`, `missionControl`, `privacyShield`,
+on another Space), `stageStrip`, `missionControl`,
 `control` (no control: nothing was attempted), `accessibility` or `failed`.
 `restorable` says whether a `restore` would be tried now. While a restorable
 frame is kept, that window's `workspaceState` tile carries `restore: true`.
@@ -2490,6 +2486,7 @@ Mechanics at a glance (the policy behind them lives in COMPATIBILITY.md):
 | 22 (additive) | Overview pane (section 6.10): `welcome.features: ["overviewPane"]`, tile `overview: true` (every display in its arrangement, the Mac's camera in `zoom`); gated by capability, no bump |
 | 22 (additive) | Text caret (section 6.11): `welcome.features: ["textCaret"]`, `keyboardState`, `textCaret`; gated by capability, no bump |
 | 22 (additive) | Tailscale addresses (section 6.17): `welcome.features: ["remoteEndpoints"]`, `hello.remoteEndpoints`, `remoteEndpoints`; gated by capability, no bump |
+| 23 (additive) | Connect from Anywhere (section 6.21): `welcome.relay`, `hello.relay`, `relayEnroll`; gated by both fields, no bump. The relay carries the unchanged pinned TLS stream |
 | 22 (additive) | Exact key modifiers: `welcome.features: ["exactKeyModifiers"]`, `keyboard` `exactModifiers` on `press`/`down`/`up`; gated by capability, no bump |
 | 23 | Trackpad `pointer` messages may carry `trackpadPoints: true` and `confined: true/false`. Relative motion then uses Quartz points. The sender honours confinement only with video on and a single display source, and applies its existing authorization to every event. Trackpad presses and scrolls follow the desktop cursor when confinement is off. Older peers retain the video-pixel path. |
 | 23 (additive) | `welcome.features: ["trackpadLayout"]` allows a receiver to send `trackpadLayoutWatch` with `on: true` while video is off, renewing the five-second subscription as needed, or `on: false` to stop. The Mac sends `trackpadLayoutState` on changes at up to 30 Hz with at most 16 active desktop display records excluding mirrored copies (`id`, `x`, `y`, `w`, `h`, optional `name`) and an optional measured `cursor` (`x`, `y`). The records can include an active Extend display that remains reachable by the pointer. Positions are global Quartz points. The Mac checks admission, control and desktop privacy before sending, and uses no video capture for this data. |
@@ -2605,6 +2602,7 @@ This file is versioned by git; the authoritative change log is
 | 2026-11-15 | Additive, no `pv` change: display arrangement editing (section 6.10), `welcome.features` `displayArrange`, `displayArrangeRequest`, `displayArrangeState`, `displayArrangeKeep`, `displayArrangeRevert` |
 | 2026-11-15 | Additive, no `pv` change: display actions under `welcome.features` `displayArrange`: `displayIdentify`, `cursorToDisplay`; `windowCatalog` resent on display changes while browsing (section 6.10) |
 | 2026-11-15 | Additive, no `pv` change: overview cursor under `welcome.features` `displayArrange`: `overviewCursorWatch`, `overviewCursor` (section 6.10) |
+| 2026-12-18 | Additive, no `pv` change: Connect from Anywhere set-up (`welcome.relay`, `hello.relay`, `relayEnroll`, section 6.21); relay wire in `Relay/README.md` |
 ### 6.16 Lock This Mac (`lockMac` / `lockMacResult`)
 
 Offered when the Mac's `welcome.features` lists `lockMac`; works in every display mode.
@@ -2619,8 +2617,25 @@ Needs control (the same grant as remote input) and an admitted session. The Mac 
 Lock Screen shortcut (Control-Command-Q) with public API and reads the session's lock state to
 answer; it never reports `locked` without seeing it. Unlocking needs the Mac's login password.
 Receivers ask before sending and show the answer; with no answer in 8 s they show it as failed.
-The Mac also locks its screen before quitting while the Privacy Shield covers it (not when
-macOS is logging out, restarting or shutting down).
+
+### 6.16b Sleep Mac (`sleepMac` / `sleepMacResult`)
+
+Offered when the Mac's `welcome.features` lists `sleepMac` (appended after the first 20
+features, so receivers that read only 20 never see it and never send it).
+
+- Receiver → Mac: `{"type":"sleepMac","req":N}`, once per confirmation, never retried.
+- Mac → receiver: `{"type":"sleepMacResult","req":N,"result":R}` with R one of
+  `accepted`, `notAllowed` (the owner hasn't turned on Allow Paired Devices to Sleep This Mac,
+  off by default), `control`, `notConsole` (Moonlid isn't in the active user session),
+  `sleepDisabled` (sleep is turned off on the Mac), `busy` (a file transfer is running) or
+  `failed`.
+
+Admitted sessions only; checked in that order on the Mac. `accepted` is sent about 0.6 s
+before the Mac asks macOS to sleep (the console user's IOKit request, as Apple menu ▸ Sleep),
+after checking the session and control again. If macOS refuses, `failed` follows with the same
+`req` when the link still allows. Receivers treat only `accepted` as success: no answer within
+8 s, or a link that drops first, is shown as unconfirmed. Moonlid never changes sleep settings
+to make this work.
 
 ### 6.17 Tailscale addresses (`remoteEndpoints`)
 
@@ -2843,19 +2858,6 @@ receiver that doesn't know `asked` ignores it.
   pan, and draws a float it holds, from `zoom` while `view` is the epoch it last sent for that pane
   and `asked`, `rotation` and `fit` match what it asks for.
 
-#### 6.10 addendum: Add to Current Stage (`windowAction` `addToStage`)
-
-`{"type":"windowAction","action":"addToStage","window":ID,"gen":G}` (needs control, Window mode):
-the Mac finds the one item in Stage Manager's side strip whose `AXWindowsIDs` holds that window
-and performs that item's own `AXAddToStage` accessibility action (never a click by position),
-then checks the window left the strip within 2 s. The whole strip item joins the stage. The
-answer rides in `workspaceState` for 8 s: `"stageAdd":{"window":ID,"result":R}`, R one of
-`added`, `notInStrip`, `ambiguous`, `accessibility`, `failed`. A pane whose window was added
-gets a fresh stream through the usual back-from-the-strip recovery (no reconnect).
-The Mac offers it only with `"stageAddAvailable":true` in `workspaceState`; receivers hide it
-otherwise. macOS 27 acknowledges AXAddToStage without the window joining the stage, so the Mac
-currently never sends it (research: RESEARCH-2026-10-30-add-to-stage.md in the integration folder).
-
 #### 6.10 addendum: Mission Control (`workspaceState` `missionControl`, `windowAction` `missionControl`)
 
 While Mission Control is open on the Mac, macOS pauses every window capture. In Window mode the
@@ -2993,3 +2995,45 @@ again inside that time waits, and the latest one applies when the 20 s have pass
 path or hint cannot restart capture repeatedly. A change that needs no restart (FPS, bitrate)
 applies at once. Saving data never stops or refuses a stream. Android sends none of these keys yet
 (parity gap).
+
+### 6.21 Connect from Anywhere (`relayEnroll`)
+
+Optional and additive: no `pv` bump. Lets a paired device reach its Mac from any network through
+a self-hosted relay (`Relay/README.md`). This section covers only the set-up inside Moonlid's own
+session. Through the relay, the session is the ordinary one: the same TCP framing inside the same
+pinned mutual TLS 1.3, with the Mac as TLS client and the device as server. The relay carries it
+as opaque bytes, and every rule in sections 2 and 6.9 (hello identity and current-pin checks,
+admission, input grants) applies unchanged.
+
+* **Capability.** A Mac built with a relay URL sends `welcome.relay: 1`. A receiver that can set
+  it up sends `hello.relay: 1`. Neither side sends `relayEnroll` unless the other declared it, and
+  only on an admitted session (never in demo sessions). Absent or another value: not supported.
+* **Message**, `{"type":"relayEnroll","op":…}`, at most 2048 bytes; anything larger, malformed or
+  with an unknown `op` is dropped whole. Each side accepts at most 4 in 10 s.
+
+  | `op` | Direction | Fields | Meaning |
+  |---|---|---|---|
+  | `request` | device → Mac | `phoneKey` | The person turned it on here. `phoneKey`: a fresh P-256 public key (uncompressed X9.63, base64url) made only for this pair |
+  | `pending` | Mac → device | | Waiting for someone at the Mac to allow it |
+  | `grant` | Mac → device | `url`, `macKey`, `pair` | Allowed. `url`: the relay (`wss://`, at most 512 bytes); `macKey`: the Mac's fresh key; `pair`: base64url of the first 16 bytes of SHA-256(`"moonlid-relay-pair-v1"` 0x00 `macKey` `phoneKey`) |
+  | `declined` | Mac → device | | Someone at the Mac chose Not Now |
+  | `unavailable` | Mac → device | | No relay, or 16 devices already have it |
+  | `disable` | either | | Turned off on the sender's side; forget this pair |
+  | `status` | Mac → device | `pair` (optional) | Sent on each admitted session: the pair the Mac holds for this device, absent for none |
+
+* **Rules.** The device accepts a `grant` only for a request it has pending, only if `pair` is the
+  hash of `macKey` and its own key, and only for a URL its build accepts (`wss://`, no user info;
+  loopback `ws://` in debug builds). Otherwise it answers `disable`. A request with the key that is
+  already enrolled is granted again without asking; a new key for the same device asks again and
+  replaces the old pair. On `status`, a device that holds a different pair, or none, clears its
+  record or sends `disable` so both sides agree.
+* **Storage.** Each side keeps its own private key (Secure Enclave when available) and the other
+  side's public key in its Keychain (this device only), bound to the peer's current pin (SHA-256
+  of its SPKI). A changed pin (re-paired) voids the record; Forget, Block or `disable` deletes it
+  and revokes the pair at the relay.
+* **Trust.** A relay request (signed with the device's key, checked by the Mac against the
+  enrolled key, a 120-second clock window, a single-use nonce and the current pin) only lets the
+  Mac dial. Approval, Allow Input, App Lock and the Mac lock decide what that session may do,
+  exactly as on Wi-Fi. An automatic request never overrides Disconnect or Auto-Reconnect off (a
+  Connect the person taps does, as on Wi-Fi); no request overrides Block. One that arrives within
+  4 s of a session connecting on another route doesn't move that session.

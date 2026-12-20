@@ -65,8 +65,6 @@ sealed interface SessionEvent {
     data class DisplayModeConfirmed(val mode: DisplayMode) : SessionEvent
     /** What the Mac offers beyond its protocol version (welcome `features`), e.g. "window". */
     data class MacFeatures(val features: Set<String>) : SessionEvent
-    /** The Mac's Privacy Shield is on or off for this connection (shown briefly after each connection). */
-    data class PrivacyShield(val on: Boolean) : SessionEvent
     /** Who uses the authenticated Mac [peerID] (null: hidden on that Mac). */
     data class MacUser(val peerID: String, val name: String?) : SessionEvent
     data class Cursor(val x: Double, val y: Double, val visible: Boolean, val pane: CursorPane? = null) : SessionEvent
@@ -612,7 +610,6 @@ class ReceiverSession(
                 publishStreamSettings()
                 deliver("features", SessionEvent.MacFeatures(message.features))
                 if (link === from) sendRemoteEndpointsIfSupported()
-                message.privacyShield?.let { deliver("privacyShield", SessionEvent.PrivacyShield(it)) }
                 deliver("macUser", SessionEvent.MacUser(from.peerID, message.user))
                 if (message.pv < WireProtocol.SESSION_INVITATION) admitLegacySenderOrClose(from)
                 if (link !== from) return

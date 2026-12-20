@@ -315,8 +315,6 @@ enum WindowSheetMatcher {
         return accepted
     }
 
-    static func isSheetShaped(_ w: Window) -> Bool { isSheetSized(w) && isUntitled(w) }
-
     static func isSheetSized(_ w: Window) -> Bool { w.layer == 0 && w.frame.width >= 40 && w.frame.height >= 30 }
 
     static func isUntitled(_ w: Window) -> Bool { (w.title ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
@@ -546,25 +544,6 @@ enum WindowCatalogBuilder {
         }
     }
 
-    /// Installed apps the receiver may ask to open: /Applications only,
-    /// bounded, names and bundle ids (no icons until asked).
-    static func installedApplications(limit: Int = 200) -> [(bundleID: String, name: String, url: URL)] {
-        var result: [(String, String, URL)] = []
-        let dirs = [URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Applications")]
-        for dir in dirs {
-            let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-            for url in items where url.pathExtension == "app" {
-                guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier,
-                      id != Bundle.main.bundleIdentifier else { continue }
-                let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-                    ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
-                    ?? url.deletingPathExtension().lastPathComponent
-                result.append((id, name, url))
-                if result.count >= limit { return result }
-            }
-        }
-        return result.sorted { $0.1.localizedCaseInsensitiveCompare($1.1) == .orderedAscending }
-    }
 }
 
 

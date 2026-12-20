@@ -105,6 +105,8 @@ enum MobileSettingsSearchIndex {
         .init("autoReconnect", String(localized: "Auto-Reconnect"), .general, keywords: ["reconnect", "automatic"]),
         .init("haptics", String(localized: "Haptics"), .general, keywords: ["vibration", "feedback"]),
         .init("keepScreenAwake", String(localized: "Keep Screen Awake While Streaming"), .general, keywords: ["auto-lock", "sleep", "screen", "awake", "dim"]),
+        .init("appLock", String(localized: "App Lock"), .general, keywords: ["face id", "touch id", "passcode", "lock", "privacy"]),
+        .init("appleWatch", String(localized: "Apple Watch"), .general, keywords: ["watch", "look", "preview", "wake", "lock"]),
         // Display
         .init("video", String(localized: "Video"), .display, keywords: ["picture", "stream off"]),
         .init("displayMode", String(localized: "Display Mode"), .display, keywords: ["mirror", "extend", "second screen", "display scaling", "scaling", "desktop size", "larger text", "text size"]),

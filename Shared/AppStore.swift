@@ -156,10 +156,10 @@ enum ReceiverUpdatePlatform: String, Equatable {
         }
     }
 
-    /// The `updateRequired` message for a receiver of `kind`. Dormant while
-    /// `WireProtocol.minSupportedPeer` is 1, but the copy must fit the
-    /// platform the day a floor is raised. `store` is always present: an
-    /// older receiver without it falls back to the link it was built with.
+    /// The `updateRequired` message for a receiver of `kind` below
+    /// `WireProtocol.minSupportedPeer`; the copy fits the platform. `store`
+    /// is always present: an older receiver without it falls back to the
+    /// link it was built with.
     static func updateRequiredMessage(receiverKind kind: String) -> [String: Any] {
         let platform = ReceiverUpdatePlatform(receiverKind: kind)
         let message: String

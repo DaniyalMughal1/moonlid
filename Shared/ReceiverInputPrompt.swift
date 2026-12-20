@@ -35,14 +35,14 @@ struct ReceiverInputPrompt: Equatable {
     /// an Always Allow grant arrives well within it, so it never flashes up for nothing.
     static let viewOnlyOfferDelay: TimeInterval = 1.5
 
-    /// Whether a live session is in the state that gets the unasked offer: a Mac that reports its
-    /// decision (pv 8+, older Macs say nothing to answer), no decision yet (`off`: not declined,
+    /// Whether a live session is in the state that gets the unasked offer: a Mac whose welcome has
+    /// arrived (`macPV` is `assumedWhenAbsent` before it), no decision yet (`off`: not declined,
     /// not requesting, not Never Allow), not locked (the locked cover has its own steps), and this
     /// device didn't turn input off itself.
     static func offersViewOnly(sessionLive: Bool, macPV: Int, macState: SessionInputWireState,
                                macLocked: Bool, userTurnedOff: Bool) -> Bool {
         sessionLive && !macLocked && !userTurnedOff
-            && macPV >= WireProtocol.allowInputWireVersion && macState == .off
+            && macPV >= WireProtocol.minSupportedPeer && macState == .off
     }
 
     private(set) var kind: Kind?
@@ -158,16 +158,17 @@ enum BlockedInputAttemptPolicy {
         return maximumTouchCount != 2
     }
 
-    /// Whether remote input may leave this device. A Mac that reports its control decision
-    /// (pv 8+) must have granted it: View Only forwards nothing, and a touch meant for the Mac
-    /// offers Request Control instead (found 2026-10-30: in Window mode the touch went out, the
-    /// Mac dropped it, and no prompt appeared). Older Macs never report it, so only the live
-    /// session and this device's own switch count there. `surfaceInteractive` is false while
-    /// Home covers a kept session (#121): nothing on that hidden surface may reach the Mac.
+    /// Whether remote input may leave this device. Once the Mac's welcome has arrived it must
+    /// have granted control: View Only forwards nothing, and a touch meant for the Mac offers
+    /// Request Control instead (found 2026-10-30: in Window mode the touch went out, the Mac
+    /// dropped it, and no prompt appeared). Before the welcome (`macPV` is `assumedWhenAbsent`)
+    /// only the live session and this device's own switch count; the Mac drops input on a
+    /// connection it hasn't admitted. `surfaceInteractive` is false while Home covers a kept
+    /// session (#121): nothing on that hidden surface may reach the Mac.
     static func inputReachesMac(sessionLive: Bool, localAllow: Bool, macPV: Int, macState: SessionInputWireState,
                                 surfaceInteractive: Bool = true) -> Bool {
         guard sessionLive, localAllow, surfaceInteractive else { return false }
-        return macPV < WireProtocol.allowInputWireVersion || macState == .allowed
+        return macPV < WireProtocol.minSupportedPeer || macState == .allowed
     }
 }
 

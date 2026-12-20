@@ -12,10 +12,14 @@ enum ReceiverSessionAction: Hashable, Sendable {
     /// Lock This Mac (LockMacFlow): its own confirmation, shown from the overlay, which
     /// stays up; Request Control comes first when this device doesn't have control.
     case lockMac
+    /// Sleep Mac (SleepMacFlow): its own confirmation over the overlay, like Lock Mac.
+    case sleepMac
     /// Rearrange Controls: a sheet of lists that put the trays' buttons and
     /// the shortcut palettes in order (`ControlRearrangement`). Nothing
     /// reaches the Mac meanwhile.
     case rearrangeControls
+    /// Full Screen: the picture alone, Talk and a small Exit (`FullScreenView`). Session-only.
+    case fullScreen
     /// The same call as Settings → Connections → Disconnect: a deliberate
     /// goodbye, so neither side reconnects by itself (#162).
     case disconnect
@@ -42,15 +46,40 @@ enum ReceiverSessionActionsPolicy {
     static func actions(surfaceRetained: Bool,
                         presentation: ReceiverSessionPresentation,
                         canLockMac: Bool = false,
-                        canRearrangeControls: Bool = false) -> [ReceiverSessionAction] {
+                        canSleepMac: Bool = false,
+                        canRearrangeControls: Bool = false,
+                        fullScreen: Bool? = nil) -> [ReceiverSessionAction] {
         var actions: [ReceiverSessionAction] = []
         if surfaceRetained, presentation == .session { actions.append(.backToHome) }
+        if fullScreen != nil, presentation == .session { actions.append(.fullScreen) }
         // Only over the live session, whose controls it rearranges.
         if canRearrangeControls, presentation == .session { actions.append(.rearrangeControls) }
         if canLockMac { actions.append(.lockMac) }
+        if canSleepMac { actions.append(.sleepMac) }
         actions.append(.disconnect)
         return actions
     }
+
+    static func fullScreenTitle(active: Bool) -> String {
+        active ? String(localized: "Exit Full Screen") : String(localized: "Full Screen")
+    }
+}
+
+/// Full Screen: trays, rails and launchers step away; Talk stays where it was and
+/// a small Exit stays on screen. Session-only, so saved control choices are untouched.
+struct FullScreenView: Equatable, Sendable {
+    private(set) var active = false
+
+    static let keepsTalk = true
+    var hidesChrome: Bool { active }
+    var showsExit: Bool { active }
+
+    mutating func enter() { active = true }
+    mutating func exit() { active = false }
+    mutating func toggle() { active.toggle() }
+    mutating func sessionEnded() { active = false }
+    /// The keyboard, an input prompt or Settings needs the controls back.
+    mutating func controlsNeeded() { active = false }
 }
 
 /// Whether the overlay is up, and what dismissing it gives back. While it is
@@ -66,9 +95,13 @@ struct ReceiverSessionActionsState: Equatable, Sendable {
         case backToHome(reopenKeyboardOnResume: Bool)
         /// The overlay stays up; the flow's confirmation opens over it.
         case lockMac
+        /// The overlay stays up; Sleep Mac's confirmation opens over it.
+        case sleepMac
         /// The overlay closes and the controls enter edit mode; leaving it
         /// reopens the keyboard if it was open here.
         case rearrangeControls(reopenKeyboardAfter: Bool)
+        /// The overlay closes and Full Screen toggles; its Exit brings the keyboard back if it was open.
+        case fullScreen(reopenKeyboardAfter: Bool)
         case disconnect
     }
 
@@ -91,12 +124,15 @@ struct ReceiverSessionActionsState: Equatable, Sendable {
     mutating func choose(_ action: ReceiverSessionAction) -> Outcome? {
         guard isPresented else { return nil }
         if action == .lockMac { return .lockMac }
+        if action == .sleepMac { return .sleepMac }
         let keyboard = keyboardWasActive
         self = ReceiverSessionActionsState()
         switch action {
         case .backToHome: return .backToHome(reopenKeyboardOnResume: keyboard)
         case .lockMac: return .lockMac
+        case .sleepMac: return .sleepMac
         case .rearrangeControls: return .rearrangeControls(reopenKeyboardAfter: keyboard)
+        case .fullScreen: return .fullScreen(reopenKeyboardAfter: keyboard)
         case .disconnect: return .disconnect
         }
     }

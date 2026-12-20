@@ -36,9 +36,12 @@ public struct HostHeartbeat: Codable, Equatable, Sendable {
     public var availability: HeartbeatAvailability?
     /// The host turned on SleepDisabled itself (upstream's closed-lid setting).
     public var sleepDisabledByHost: Bool?
+    /// The owner keeps the host running (Start at Login is on): the agent opens it again after a crash.
+    public var relaunchAfterCrash: Bool?
 
     public init(pid: Int32, bootSessionID: String, sessionID: UUID?, beatAt: Date, cleanExit: Bool = false,
-                hostPath: String? = nil, availability: HeartbeatAvailability? = nil, sleepDisabledByHost: Bool? = nil) {
+                hostPath: String? = nil, availability: HeartbeatAvailability? = nil, sleepDisabledByHost: Bool? = nil,
+                relaunchAfterCrash: Bool? = nil) {
         self.pid = pid
         self.bootSessionID = bootSessionID
         self.sessionID = sessionID
@@ -47,6 +50,7 @@ public struct HostHeartbeat: Codable, Equatable, Sendable {
         self.hostPath = hostPath
         self.availability = availability
         self.sleepDisabledByHost = sleepDisabledByHost
+        self.relaunchAfterCrash = relaunchAfterCrash
     }
 }
 

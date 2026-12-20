@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import Combine
 
 /// Owns the single `NSStatusItem` for Moonlid's menu-bar presence.
@@ -21,10 +20,13 @@ final class MenuBarPresenceController: NSObject {
     static let shared = MenuBarPresenceController()
 
     private var statusItem: NSStatusItem?
-    private var popover: NSPopover?
+    /// The item's menu (keep-awake session first, then devices and the app), made once.
+    private var keepAwakeMenu: KeepAwakeMenuController?
     private var observation: AnyCancellable?
+    private var skydiveObservation: AnyCancellable?
     private weak var observedController: SenderController?
     private var lastPresentation: AppPresentation?
+    private var iconActive = false
 
     /// Idempotent: safe to call on every presentation change (live switch)
     /// and once at cold launch. Never creates a second status item — if one
@@ -33,9 +35,10 @@ final class MenuBarPresenceController: NSObject {
     func apply(_ presentation: AppPresentation, controller: SenderController) {
         lastPresentation = presentation
         observeIfNeeded(controller: controller)
-        // Skydive Remote: while the Mac is kept available, End Availability stays one click
-        // away in the menu bar, whatever the presentation setting.
-        if presentation.showsMenuBarIcon || controller.keepMacAvailableActive {
+        // While the Mac is kept awake, or something Moonlid changed still needs putting back
+        // (a restoration, sleep turned off for the whole Mac), the menu stays one click away in
+        // the menu bar, whatever the presentation setting.
+        if presentation.showsMenuBarIcon || Self.needsMenu(controller) {
             if statusItem == nil {
                 createStatusItem(controller: controller)
             } else {
@@ -46,17 +49,24 @@ final class MenuBarPresenceController: NSObject {
         }
     }
 
+    static func needsMenu(_ controller: SenderController) -> Bool {
+        if controller.keepMacAvailableActive || controller.closedLidState == .onByMEOW { return true }
+        if case .restorationPending = controller.skydive.availability { return true }
+        return false
+    }
+
     private func createStatusItem(controller: SenderController) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.target = self
-        item.button?.action = #selector(togglePopover(_:))
+        let menu = keepAwakeMenu ?? KeepAwakeMenuController(controller: controller)
+        keepAwakeMenu = menu
+        // AppKit opens it on click, with keyboard navigation, Escape and VoiceOver.
+        item.menu = menu.menu
         statusItem = item
         refreshIcon(controller: controller)
     }
 
     private func tearDown() {
-        popover?.performClose(nil)
-        popover = nil
+        keepAwakeMenu?.menu.cancelTracking()
         if let statusItem {
             NSStatusBar.system.removeStatusItem(statusItem)
         }
@@ -67,7 +77,7 @@ final class MenuBarPresenceController: NSObject {
     private func observeIfNeeded(controller: SenderController) {
         guard observedController !== controller else { return }
         observedController = controller
-        observation = controller.objectWillChange.sink { [weak self, weak controller] _ in
+        let changed: () -> Void = { [weak self, weak controller] in
             guard let self, let controller else { return }
             // objectWillChange fires before the value updates — hop one
             // runloop turn so the icon (and Skydive's availability) reflects the new state.
@@ -79,28 +89,18 @@ final class MenuBarPresenceController: NSObject {
                 }
             }
         }
+        observation = controller.objectWillChange.sink { _ in changed() }
+        // A restoration left after a session ends is Skydive's state, not the controller's.
+        skydiveObservation = controller.skydive.$availability.removeDuplicates().sink { _ in changed() }
     }
 
     private func refreshIcon(controller: SenderController) {
         // A distinct, monochrome/template status icon — never the full-color
         // app logo — per the menu-bar status-item convention. Template mode
         // lets AppKit render it correctly in both light and dark menu bars.
-        statusItem?.button?.image = MenuBarIcon.image(active: controller.hasActiveDisplay)
-    }
-
-    @objc private func togglePopover(_ sender: Any?) {
-        guard let button = statusItem?.button else { return }
-        if let popover, popover.isShown {
-            popover.performClose(sender)
-            return
-        }
-        let controller = observedController ?? SenderController.shared
-        let hosting = NSHostingController(rootView: MenuBarQuickView(controller: controller))
-        let popover = self.popover ?? NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = hosting
-        self.popover = popover
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        NSApp.activate(ignoringOtherApps: true)
+        let active = controller.hasActiveDisplay
+        guard statusItem?.button?.image == nil || active != iconActive else { return }
+        iconActive = active
+        statusItem?.button?.image = MenuBarIcon.image(active: active)
     }
 }

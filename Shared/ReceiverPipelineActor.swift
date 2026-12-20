@@ -253,6 +253,8 @@ actor ReceiverPipelineActor {
         /// a run's knock waits for `LocalFirstKnockPolicy.localHeadStart` so the local route
         /// wins. Discovery metadata only — it never decides trust.
         var macVisibleLocally: @Sendable (_ peerID: String) -> Bool = { _ in false }
+        /// Whether `peerID` has Connect from Anywhere on here (a relay route from any network).
+        var relayEnrolled: @Sendable (_ peerID: String) -> Bool = { _ in false }
         /// The pinned peer a connection's own certificate resolves to NOW
         /// (`TrustStore.peerID(forSPKI:)`), or nil — its pin was removed
         /// after the handshake, or it has not finished TLS yet. Read-only
@@ -503,17 +505,6 @@ actor ReceiverPipelineActor {
             held.judged = true
             heldNewcomer = held
             hostEffects.judgeNewcomer(held.conn, held.peerID, invitation)
-            return
-        }
-        if let welcome = messages.first(where: { ControlFrameScan.type(of: $0) == WireMessage.welcome }),
-           let pv = ControlFrameScan.object(welcome)?["pv"] as? Int, pv < WireProtocol.sessionInvitationWireVersion {
-            // Too old to be asked: replaces the session only when a background attempt would be accepted.
-            if ReceiverSessionAdmission.admitsLegacySender(peerID: held.peerID) {
-                heldNewcomer = nil
-                adopt(held.conn, greeted: true, initialData: held.buffer)
-            } else {
-                dropHeldNewcomer()
-            }
             return
         }
         guard held.reads < Self.heldNewcomerReadLimit, held.buffer.count < Self.heldNewcomerByteLimit else {
@@ -1061,6 +1052,37 @@ actor ReceiverPipelineActor {
     }
 
     var currentPhase: ReceiverSessionPhase { sessionState.phase }
+
+    /// The paired Mac this device means to reach: the one the user asked
+    /// for, the last authenticated one, or the one recovery is for.
+    var intendedPeerID: String? {
+        let reconnect = reconnectContext.current()
+        return reconnect.manualConnectPeerID ?? reconnect.authenticatedPeerIDHint ?? recoveryPeerID
+    }
+
+    private var exhaustedRecovery = ExhaustedRecoveryPolicy()
+
+    /// Evidence that the Mac may be reachable again (network change, wake,
+    /// the Mac seen nearby, foreground). After the quick retries are spent,
+    /// one coalesced, backed-off run starts; foreground alone only rechecks
+    /// whether the Mac is visible. Never anything after an explicit disconnect,
+    /// a Mac goodbye, or with Auto-Reconnect off.
+    func recoveryEvidence(_ evidence: ExhaustedRecoveryPolicy.Evidence, now: Date = Date(),
+                          random: Double = Double.random(in: ExhaustedRecoveryPolicy.jitter)) {
+        guard sessionState.phase == .reconnectFailed, let peerID = intendedPeerID else { return }
+        var kind = evidence
+        if kind == .foreground, hostEffects.macVisibleLocally(peerID) { kind = .intendedMacSeen }
+        if kind == .foreground, hostEffects.relayEnrolled(peerID) { kind = .relayAvailable }
+        guard reconnectContext.current().autoReconnectPreferenceEnabled,
+              sessionState.lossReason?.isAutomaticallyRecoverable == true else { return }
+        guard exhaustedRecovery.shouldStartRun(for: kind, now: now, random: random) else {
+            Log.info("reconnectPolicy: evidence=\(kind.rawValue) coalesced runs=\(exhaustedRecovery.runs)")
+            return
+        }
+        Log.info("reconnectPolicy: evidence=\(kind.rawValue) starts recovery run=\(exhaustedRecovery.runs) peer=\(peerID)")
+        stopRemoteRecovery(reason: "new evidence starts a fresh run")
+        mutateSession { $0.resumeAfterEvidence(autoReconnectPreferenceEnabled: true) }
+    }
     var currentGeneration: Int { sessionState.generation }
 
     /// The connection of `generation` failed or was closed by the Mac. A report that arrives
@@ -1107,9 +1129,15 @@ actor ReceiverPipelineActor {
             } else if classified == .explicitDisconnect {
                 Log.info("connectDebug: localExplicitDisconnect generation=\(oldGeneration)")
                 recoveryPeerID = nil
+                exhaustedRecovery.reset()
                 stopRemoteRecovery(reason: "disconnected here")
             } else {
                 recoveryPeerID = peerID
+            }
+            if !classified.isAutomaticallyRecoverable {
+                RecoveryTimeline.shared.cancel()
+            } else if wasConnected && !staleAfterIntent {
+                RecoveryTimeline.shared.lost()
             }
             mutateSession { $0.connectionLost(reason: classified,
                                               autoReconnectPreferenceEnabled: reconnectContext.current().autoReconnectPreferenceEnabled) }
@@ -1124,12 +1152,14 @@ actor ReceiverPipelineActor {
             if !staleAfterIntent { promoteHeldNewcomerAfterLoss(reason: classified) }
         } else {
             recoveryPeerID = nil
+            exhaustedRecovery.reset()
             stopRemoteRecovery(reason: "connected")
             // The box, not `StreamReceiver` directly — this actor is one of
             // its true owners for this one field (the other is the host
             // write sites below `StreamReceiver.reconnectContext`).
             reconnectContext.update { $0.peerIsIncompatible = false }
             mutateSession { $0.connectionEstablished() }
+            RecoveryTimeline.shared.session()
             Log.info("reconnectDebug: authenticated generation=\(sessionState.generation)")
             uiEffects.setStatusConnected()
             if !UserDefaults.standard.bool(forKey: "hasConnectedBefore") {

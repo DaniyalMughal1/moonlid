@@ -453,42 +453,6 @@ struct RemoteExportProgressBar: View {
     }
 }
 
-struct RemoteExportPresenter: UIViewControllerRepresentable {
-    let export: RemoteFilesExport
-    let done: (Bool) -> Void
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let done: (Bool) -> Void
-        var finished = false
-        init(done: @escaping (Bool) -> Void) { self.done = done }
-        func finish(_ ok: Bool) { guard !finished else { return }; finished = true; done(ok) }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish(true) }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(false) }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
-
-    func makeUIViewController(context: Context) -> UIViewController {
-        switch export.mode {
-        case .save:
-            let picker = UIDocumentPickerViewController(forExporting: export.urls, asCopy: true)
-            picker.delegate = context.coordinator
-            return picker
-        case .share:
-            let sheet = UIActivityViewController(activityItems: export.urls, applicationActivities: nil)
-            let c = context.coordinator
-            sheet.completionWithItemsHandler = { _, completed, _, _ in c.finish(completed) }
-            return sheet
-        }
-    }
-
-    func updateUIViewController(_ vc: UIViewController, context: Context) {}
-
-    static func dismantleUIViewController(_ vc: UIViewController, coordinator: Coordinator) {
-        coordinator.finish(false)
-    }
-}
-
 // MARK: Transfers
 
 struct RemoteTransfersSheet: View {

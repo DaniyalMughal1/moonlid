@@ -1,0 +1,11 @@
+# Build with --scratch-path / -derivedDataPath outside the repository.
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcodeproj/
+# The demo's --render output.
+renders/
+# Never commit keys.
+.env
+*.env

@@ -71,6 +71,23 @@ struct OpusCodecTests {
         #expect(frames.allSatisfy { $0.count == OpusFormat.frameSamples })
     }
 
+    @Test func theLastPartialFrameIsKeptAndPaddedWithSilence() throws {
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
+        let accumulator = FrameAccumulator()
+        #expect(accumulator.flush() == nil)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1300)!
+        buffer.frameLength = 1300 // one frame and 340 samples
+        for i in 0..<1300 { buffer.floatChannelData![0][i] = 0.5 }
+        #expect(try accumulator.append(buffer).count == 1)
+        // The end of the last word: 340 samples, then silence to a whole frame. It encodes.
+        let last = try #require(accumulator.flush())
+        #expect(last.count == OpusFormat.frameSamples)
+        #expect(last.prefix(340).allSatisfy { $0 == 0.5 })
+        #expect(last.dropFirst(340).allSatisfy { $0 == 0 })
+        #expect(try OpusFrameEncoder().encode(last) != nil)
+        #expect(accumulator.flush() == nil)
+    }
+
     @Test func wrongFrameSizeIsRefused() throws {
         let encoder = try OpusFrameEncoder()
         #expect(throws: OpusCodecError.wrongFrameSize(100)) { try encoder.encode([Float](repeating: 0, count: 100)) }

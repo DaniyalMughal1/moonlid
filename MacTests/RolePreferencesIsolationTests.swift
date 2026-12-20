@@ -147,17 +147,6 @@ final class RolePreferencesIsolationTests: XCTestCase {
 
     // MARK: - Authorization entry points
 
-    func testLegacySenderAdmissionUsesTheDisplayRolePolicy() {
-        IncomingSessionPolicyStore.setAutomaticallyAllow(true, role: sender, defaults: defaults)
-        XCTAssertFalse(ReceiverSessionAdmission.admitsLegacySender(peerID: "old-mac", role: displayRole,
-                                                                   defaults: defaults),
-                       "a pre-pv-21 Mac can't be asked, so it's refused rather than auto-admitted")
-
-        IncomingSessionPolicyStore.setAutomaticallyAllow(true, role: displayRole, defaults: defaults)
-        XCTAssertTrue(ReceiverSessionAdmission.admitsLegacySender(peerID: "old-mac", role: displayRole,
-                                                                  defaults: defaults))
-    }
-
     func testReceiverConnectRequestsUseTheSenderPolicy() {
         IncomingSessionPolicyStore.setAutomaticallyAllow(false, role: sender, defaults: defaults)
         IncomingSessionPolicyStore.setAutomaticallyAllow(true, role: displayRole, defaults: defaults)

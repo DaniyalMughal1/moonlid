@@ -4,7 +4,7 @@ import XCTest
 /// for the Mac never leaves the device and offers Request Control instead, and the request flow
 /// keeps its states, rate limits and no-replay rule.
 final class PaneRequestControlTests: XCTestCase {
-    private let pv = WireProtocol.allowInputWireVersion
+    private let pv = WireProtocol.version
 
     func testSelectingAPaneIsNotAnAttemptAtTheMac() {
         XCTAssertFalse(BlockedInputAttemptPolicy.isRemoteIntent(maximumTouchCount: 1, moveViewActive: false, selectedPane: true))
@@ -28,8 +28,9 @@ final class PaneRequestControlTests: XCTestCase {
         XCTAssertFalse(BlockedInputAttemptPolicy.inputReachesMac(sessionLive: true, localAllow: false, macPV: pv, macState: .allowed))
         XCTAssertFalse(BlockedInputAttemptPolicy.inputReachesMac(sessionLive: false, localAllow: true, macPV: pv, macState: .allowed),
                        "disconnected or reconnecting: nothing leaves the device")
-        XCTAssertTrue(BlockedInputAttemptPolicy.inputReachesMac(sessionLive: true, localAllow: true, macPV: pv - 1, macState: .off),
-                      "a Mac too old to report control keeps today's behavior")
+        XCTAssertTrue(BlockedInputAttemptPolicy.inputReachesMac(sessionLive: true, localAllow: true,
+                                                                macPV: WireProtocol.assumedWhenAbsent, macState: .off),
+                      "before the Mac's welcome only the live session and this device's switch count")
     }
 
     func testTheRequestIsNeverSpammedAndADenialOffersASafeRetry() {

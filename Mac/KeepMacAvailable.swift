@@ -53,3 +53,47 @@ final class KeepMacAvailableAssertion {
 
     deinit { disable() }
 }
+
+/// `kIOPMAssertionTypePreventUserIdleDisplaySleep`: keeps the display from idle sleep, for a
+/// keep-awake session whose owner unchecked Allow Display Sleep. Separate from the idle-sleep
+/// hold so each can be released on its own; macOS drops both if the app exits. It doesn't
+/// change brightness, dimming, the screen saver's own setting, locking or any global setting.
+struct IOKitDisplayAwakeProvider: PowerAssertionProviding {
+    func create(reason: String) -> IOPMAssertionID? {
+        var id = IOPMAssertionID(0)
+        let result = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn), reason as CFString, &id)
+        return result == kIOReturnSuccess ? id : nil
+    }
+
+    func release(_ id: IOPMAssertionID) { IOPMAssertionRelease(id) }
+}
+
+/// Holds at most one display-awake assertion, named so `pmset -g assertions` tells it apart.
+final class DisplayAwakeAssertion {
+    static let reason = "Moonlid keep-awake session: display stays on"
+
+    private let provider: PowerAssertionProviding
+    private var assertionID: IOPMAssertionID?
+
+    var isActive: Bool { assertionID != nil }
+
+    init(provider: PowerAssertionProviding = IOKitDisplayAwakeProvider()) {
+        self.provider = provider
+    }
+
+    @discardableResult
+    func enable() -> Bool {
+        if assertionID == nil { assertionID = provider.create(reason: Self.reason) }
+        return isActive
+    }
+
+    func disable() {
+        guard let id = assertionID else { return }
+        provider.release(id)
+        assertionID = nil
+    }
+
+    deinit { disable() }
+}

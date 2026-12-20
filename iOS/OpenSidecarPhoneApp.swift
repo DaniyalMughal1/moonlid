@@ -14,6 +14,9 @@ let macAppURL = ProjectLinks.gitHub
 
 @main
 struct OpenSidecarPhoneApp: App {
+    /// Agent alerts: the notification delegate is installed before launch finishes.
+    @UIApplicationDelegateAdaptor(AgentAlertAppDelegate.self) private var alertDelegate
+
     init() {
         #if DEBUG
         // QA only: `MEOW_WHATS_NEW_RESET=1` forgets which release's notes were read, so this launch
@@ -104,6 +107,10 @@ struct ReceiverScreen: View {
     @State private var trackpadPeekOpen = false
     @State private var showSettings = false
     @State private var showPairedToast = false
+    /// Connect from Anywhere's offer (`ConnectFromAnywhereOffer`): per-Mac state, and the Macs
+    /// whose offer timed out on screen this launch (it comes back on a later connection).
+    @ObservedObject private var relayEnrollment = RelayReceiverEnrollment.shared
+    @State private var relayOfferHidden: Set<String> = []
     @State private var showOnboarding = false
     /// What's New (`WhatsNewPresentation`): the release whose notes wait to be shown (after an
     /// update), and whether they are asked for.
@@ -138,7 +145,6 @@ struct ReceiverScreen: View {
     /// The on-surface Request Control affordance — see `ReceiverInputPrompt`.
     @State private var inputPrompt = ReceiverInputPrompt()
     @State private var videoOffChoiceDismissed = false
-    @State private var privacyNoticeDismissed = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -171,6 +177,23 @@ struct ReceiverScreen: View {
     @State private var keyboardBeforeHome = false
     /// Touch and hold Settings: Back to Home or Disconnect, over the session.
     @State private var sessionActions = ReceiverSessionActionsState()
+    /// Paste to Mac waiting for review (never typed before Type on Mac).
+    @State private var pasteDraft: PasteToMacDraft?
+    /// The optional app lock (off by default).
+    @ObservedObject private var appLock = AppLockController.shared
+    /// Face ID was offered once since the app came back (a cancel doesn't loop).
+    @State private var appLockPrompted = false
+    /// Switch Macs from Session Actions (`MacSwitchFlow`).
+    @State private var macSwitch = MacSwitchFlow()
+    /// Full Screen from Session Actions: the picture, Talk and a small Exit.
+    @State private var fullScreenView = FullScreenView()
+    /// The Talk button's slot, kept while it stays clear (`ThumbMicPlacement.frame(keeping:)`).
+    @State private var thumbMicSlot: ThumbMicPlacement.Slot?
+    /// Sleep Mac from Siri or Shortcuts: what Moonlid says when it can't go straight to the confirmation.
+    @State private var siriSleepNote: SiriSleepNote?
+    @ObservedObject private var siriSleepInbox = SiriSleepMacInbox.shared
+    @State private var keyboardBeforeFullScreen = false
+    @State private var macSwitchInterruption: String?
     /// The keyboard was open when Rearrange Controls began; Done reopens it.
     @State private var keyboardBeforeRearrange = false
 
@@ -205,6 +228,45 @@ struct ReceiverScreen: View {
         let moved = ControlFoldGeometry.clearOfFolds(frame, in: CGRect(origin: .zero, size: container),
                                                      divisions: divisions)
         return CGPoint(x: moved.midX, y: moved.midY)
+    }
+
+    /// The Request Control prompt's frame: centred near the bottom (in Window
+    /// mode inside the selected pane, so it's clear which window needs
+    /// control), clear of a fold, and lifted above the mic or the Control chip
+    /// when it would cover either (they keep their stable slots).
+    private func inputPromptFrame(geo: GeometryProxy, canvas: CGRect, safeCanvas: CGRect, workspaceVisible: Bool,
+                                  insets: ControlSafeInsets, regions: [ControlReservedRegion],
+                                  clearOf keep: [CGRect]) -> CGRect {
+        let paneAnchor = workspaceVisible && model.workspace.windowMode ? model.workspace.activePaneRect.map { r -> CGPoint in
+            let pic = workspacePicture(canvas: canvas).drawn
+            return CGPoint(x: pic.minX + r.midX * pic.width,
+                           y: min(pic.minY + r.maxY * pic.height - 34, geo.size.height - insets.bottom - 76))
+        } : nil
+        let promptWidth = min(280, max(44, safeCanvas.width - 24))
+        let halfPromptWidth = promptWidth / 2
+        let promptX = min(max(paneAnchor?.x ?? canvas.midX, safeCanvas.minX + halfPromptWidth),
+                          safeCanvas.maxX - halfPromptWidth)
+        let size = CGSize(width: promptWidth, height: 44)
+        var centre = clearOfFolds(
+            CGPoint(x: promptX,
+                    y: paneAnchor?.y ?? shownKeyboardRect.map { canvas.minY + $0.maxY - 110 }
+                        ?? geo.size.height - insets.bottom - 76),
+            size: size, container: geo.size, regions: regions)
+        for other in keep.sorted(by: { $0.minY > $1.minY }) {
+            let frame = CGRect(x: centre.x - size.width / 2, y: centre.y - size.height / 2, width: size.width, height: size.height)
+            if frame.insetBy(dx: -ThumbMicPlacement.clearance, dy: -ThumbMicPlacement.clearance).intersects(other) {
+                centre.y = max(safeCanvas.minY + size.height / 2, other.minY - ThumbMicPlacement.clearance - size.height / 2)
+            }
+        }
+        return CGRect(x: centre.x - size.width / 2, y: centre.y - size.height / 2, width: size.width, height: size.height)
+    }
+
+    /// The connected Mac to offer Connect from Anywhere for, when nothing more important is up.
+    private var relayOfferPeerID: String? {
+        guard route == .receiver, !showPairedToast, !showSettings, !macLockedCoverShowing, !lockScreenShowing,
+              let peerID = model.receiver.connectedMacPeerID, !relayOfferHidden.contains(peerID),
+              relayEnrollment.shouldOffer(peerID: peerID) else { return nil }
+        return peerID
     }
 
     private func slideTransition(from edge: Edge) -> AnyTransition {
@@ -332,9 +394,150 @@ struct ReceiverScreen: View {
         UIAccessibility.post(notification: .screenChanged, argument: nil)
     }
 
+    // MARK: Apple Watch
+
+    /// The watch's requests use the same state and actions as this screen's buttons (WatchPolicy).
+    private func installWatchHooks() {
+        WatchBridge.shared.hooks = WatchBridge.Hooks(
+            inputs: {
+                WatchPolicy.Inputs(
+                    watchEnabled: WatchBridge.shared.enabled,
+                    previewAllowed: UserDefaults.standard.bool(forKey: WatchPolicy.previewKey),
+                    appLocked: appLock.isLocked,
+                    streamVisible: scenePhase == .active && model.receiver.connected && showsReceiverSurface
+                        && model.presentation == .session && !appLock.isLocked,
+                    connectedPeerID: model.receiver.connectedMacPeerID,
+                    canLockMac: model.workspace.canLockMac,
+                    pairedPeerIDs: Set(PairedMacList.rows(pinned: TrustStore.shared.pinnedPeers()).map(\.peerID)),
+                    seenNonces: [])
+            },
+            lockMac: {
+                model.workspace.beginLockMac()
+                model.workspace.confirmLockMac()
+            },
+            wake: { peerID in
+                RemoteKnockOutcomes.shared.reset(peerID: peerID)
+                model.wakeConnect.begin(peerID: peerID)
+            },
+            still: { WatchBridge.still(from: model.receiver.displayLayer) },
+            pairedMacs: { PairedMacList.rows(pinned: TrustStore.shared.pinnedPeers()).map { ($0.peerID, $0.name) } })
+        WatchBridge.shared.updateActivation()
+    }
+
+    // MARK: Sleep Mac from Siri
+
+    struct SiriSleepNote: Identifiable {
+        let id = UUID()
+        let text: String
+        /// Offer to connect this Mac (and only this one).
+        let connectPeerID: String?
+    }
+
+    private func handleSiriSleep() {
+        guard let request = siriSleepInbox.take() else { return }
+        let paired = Set(PairedMacList.rows(pinned: TrustStore.shared.pinnedPeers()).map(\.peerID))
+        let step = SiriSleepMacPolicy.next(request: request, now: Date(), pairedPeerIDs: paired,
+                                           connectedPeerID: model.receiver.connectedMacPeerID,
+                                           canSleepMac: model.workspace.canSleepMac, appLocked: appLock.isLocked)
+        switch step {
+        case .authenticateThenConfirm:
+            Task { @MainActor in
+                guard await appLock.authenticateNow(reason: String(localized: "Put \(request.name) to sleep.")) else { return }
+                // Still the same Mac and still allowed after the prompt: then the usual confirmation.
+                guard model.receiver.connectedMacPeerID == request.peerID, model.workspace.canSleepMac else { return }
+                openSessionActions()
+                if sessionActions.isPresented { chooseSessionAction(.sleepMac) }
+            }
+        case .connectFirst(let peerID):
+            siriSleepNote = SiriSleepNote(text: SiriSleepMacPolicy.text(step, macName: request.name), connectPeerID: peerID)
+        default:
+            siriSleepNote = SiriSleepNote(text: SiriSleepMacPolicy.text(step, macName: request.name), connectPeerID: nil)
+        }
+    }
+
+    // MARK: Full Screen
+
+    private func exitFullScreen() {
+        fullScreenView.exit()
+        if keyboardBeforeFullScreen, keyboardAvailable, inputReachesMac { keyboardActive = true }
+        keyboardBeforeFullScreen = false
+    }
+
+    // MARK: Switch Macs
+
+    private var macSwitchChoices: [MacSwitchChoice] {
+        let nearby = model.receiver.nearbyPairedMacs
+        return MacSwitchPolicy.choices(
+            rows: PairedMacList.rows(pinned: TrustStore.shared.pinnedPeers()).map { ($0.peerID, $0.name) },
+            currentPeerID: model.receiver.connectedMacPeerID,
+            nearby: Set(nearby.map(\.peerID)),
+            remote: Set(RemoteEndpointStore.allPeerIDs(role: .receiverRole)),
+            switchedOut: Set(nearby.filter { $0.availability == .switchedOut }.map(\.peerID)))
+    }
+
+    private func pairedMacName(_ peerID: String) -> String {
+        PairedMacList.rows(pinned: TrustStore.shared.pinnedPeers()).first { $0.peerID == peerID }?.name
+            ?? String(localized: "the Mac")
+    }
+
+    private func beginMacSwitch(_ choice: MacSwitchChoice) {
+        guard MacSwitchPolicy.selectable(choice), let from = model.receiver.connectedMacPeerID, !macSwitch.isBusy else { return }
+        Task { @MainActor in
+            // App Lock: a recent approval, or a fresh one, before another Mac's screen shows.
+            guard await appLock.confirmSwitch(to: choice.name) else { return }
+            let interruption = MacSwitchPolicy.interruption(activeTransfers: model.workspace.files.transfers.activeCount,
+                                                            talking: model.skydive.mic.state.isLive)
+            macSwitchInterruption = interruption
+            if let effect = macSwitch.choose(target: choice.peerID, from: from, needsConfirmation: interruption != nil) {
+                runMacSwitch(effect)
+            }
+        }
+    }
+
+    private func runMacSwitch(_ effect: MacSwitchFlow.Effect) {
+        switch effect {
+        case .leave:
+            WatchBridge.shared.clearWatchStill()
+            // One session at a time: everything of the old one stops before the new one starts.
+            withAnimation(sessionActionsAnimation) { sessionActions.sessionEnded() }
+            keyboardActive = false
+            pasteDraft = nil
+            model.skydive.mic.stop(.disconnected)
+            model.workspace.files.transfers.cancelAll()
+            model.receiver.releaseLocalInput()
+            // A deliberate goodbye: the old Mac doesn't reconnect by itself, and Keep Connected ends.
+            model.receiver.disconnect()
+            if !model.receiver.connected, let next = macSwitch.left() { runMacSwitch(next) }
+        case .connect(let peerID):
+            model.wakeConnect.begin(peerID: peerID)
+        }
+    }
+
+    private var macSwitchConfirming: Binding<Bool> {
+        Binding(get: { if case .confirming = macSwitch.phase { true } else { false } },
+                set: { if !$0 { macSwitch.cancel() } })
+    }
+
+    private var macSwitchTitle: String {
+        if case .confirming(let target, _) = macSwitch.phase { return String(localized: "Switch to \(pairedMacName(target))?") }
+        return ""
+    }
+
+    private var macSwitchFailedTitle: String {
+        if case .failed(let target, _) = macSwitch.phase { return String(localized: "Couldn't connect to \(pairedMacName(target))") }
+        return ""
+    }
+
+    private var macSwitchFailed: Binding<Bool> {
+        Binding(get: { if case .failed = macSwitch.phase { true } else { false } },
+                set: { _ in })
+    }
+
     private func endLockMacFlow() {
         model.workspace.cancelLockMac()
         model.workspace.clearLockMacStatus()
+        model.workspace.cancelSleepMac()
+        model.workspace.clearSleepMac()
     }
 
     private func chooseSessionAction(_ action: ReceiverSessionAction) {
@@ -352,6 +555,11 @@ struct ReceiverScreen: View {
             }
         case .lockMac:
             model.workspace.beginLockMac()
+        case .sleepMac:
+            model.workspace.beginSleepMac()
+        case .fullScreen(let reopenKeyboard):
+            fullScreenView.toggle()
+            keyboardBeforeFullScreen = fullScreenView.active && reopenKeyboard
         case .rearrangeControls(let reopenKeyboard):
             // The overlay already closed the keyboard; Done reopens it.
             keyboardBeforeRearrange = reopenKeyboard
@@ -418,7 +626,7 @@ struct ReceiverScreen: View {
     /// Video is off on a live, unlocked session (the cover owns a locked Mac).
     private var videoOffStatusShown: Bool {
         !model.receiver.videoEnabled && model.receiver.session.allowsLiveInput
-            && model.receiver.macLock == nil && model.receiver.macSupportsVideoControl
+            && model.receiver.macLock == nil && model.receiver.macSupported
     }
 
     private var showsVideoOffChoice: Bool {
@@ -538,16 +746,36 @@ struct ReceiverScreen: View {
             sessionPhase: model.receiver.session.phase,
             // Nothing goes to Picture in Picture while the Mac is locked (its lock screen included).
             videoEnabled: model.receiver.videoEnabled && model.receiver.macLock == nil,
-            sessionOnHome: model.presentation.keepsSessionOnHome)
+            sessionOnHome: model.presentation.keepsSessionOnHome,
+            appLocked: appLock.isLocked)
+    }
+
+    /// 0: no cover. 1: the cover alone (app switcher, Control Center). 2: the cover with Unlock.
+    private var appLockCover: Int {
+        guard appLock.enabled else { return 0 }
+        if scenePhase != .active { return 1 }
+        return appLock.isLocked ? 2 : 0
+    }
+
+    private func showAppLockCover() {
+        AppLockWindow.shared.update(show: appLockCover > 0, showsUnlock: appLockCover == 2)
+    }
+
+    /// Back in the app: a long absence or a device lock asks again, once per return.
+    private func offerAppUnlock() {
+        appLock.returned()
+        guard appLock.isLocked, !appLockPrompted else { return }
+        appLockPrompted = true
+        Task { await appLock.unlock() }
     }
 
     // The floating keyboard button is offered only while keyboard input can
-    // actually reach the Mac: streaming, not paused, and the connected Mac
-    // is new enough to understand `keyboard` wire messages. (Allow Input off
+    // actually reach the Mac: streaming, not paused, and the connected Mac's
+    // welcome has arrived (`macSupported`). (Allow Input off
     // isn't observable from the receiver today — same as touch/pencil, the
     // Mac silently drops the input instead.)
     private var keyboardAvailable: Bool {
-        isStreaming && model.receiver.session.allowsLiveInput && model.receiver.macSupportsKeyboardWire
+        isStreaming && model.receiver.session.allowsLiveInput && model.receiver.macSupported
     }
 
     // MARK: Software keyboard + chord
@@ -749,7 +977,7 @@ struct ReceiverScreen: View {
                        inputMode: videoEnabled ? controlStore.preferences.inputMode : .trackpad,
                        trackpadSensitivity: controlStore.preferences.trackpadSensitivity,
                        smartTouchEnabled: controlStore.preferences.smartTouchEnabled
-                           && model.receiver.macSupportsSmartTouch,
+                           && model.receiver.macSupported,
                        touchStyle: controlStore.preferences.touchStyle,
                        allowInput: inputReachesMac,
                        videoEnabled: videoEnabled,
@@ -940,8 +1168,17 @@ struct ReceiverScreen: View {
                     if model.pictureInPicture.isShowingWindow {
                         ReceiverPictureInPicturePlaceholder()
                     }
-                    if let interruption = model.receiver.session.interruption {
-                        ReceiverInterruptionOverlay(interruption: interruption) {
+                    if let interruption = ReceiverRecoveryPresentation.interruption(
+                        session: model.receiver.session,
+                        awaitingFrameAfterRecovery: model.receiver.awaitingFrameAfterRecovery,
+                        videoEnabled: videoEnabled) {
+                        ReceiverInterruptionOverlay(
+                            interruption: interruption,
+                            note: ReceiverSessionInterruption.networkNote(
+                                interruption, localNetworkAvailable: model.receiver.localNetworkAvailable,
+                                remoteRouteConfigured: model.receiver.sessionMacPeerID.map {
+                                    RemoteEndpointStore.connectRequestEndpoint(forPeerID: $0, role: .receiverRole) != nil
+                                } ?? false)) {
                             model.receiver.reconnectNow()
                         } onBackToHome: {
                             model.receiver.disconnect()
@@ -974,7 +1211,8 @@ struct ReceiverScreen: View {
                                 modifiers, chord: controlStore.activeChordModifiers))
                         },
                         onRequestDismiss: { keyboardActive = false },
-                        typingTarget: model.workspace.hostName
+                        typingTarget: model.workspace.hostName,
+                        onPasteText: { pasteDraft = PasteToMacDraft(text: $0) }
                     )
                     .frame(width: 1, height: 1)
                     .opacity(0)
@@ -1044,6 +1282,7 @@ struct ReceiverScreen: View {
                     if workspaceVisible, controlStore.preferences.windowSwitcher == .rail {
                         WindowRailView(model: model.workspace, controlsHidden: controlStore.autoHidden)
                             .padding(effectiveSafeInsets.edgeInsets)
+                            .hiddenForFullScreen(fullScreenView.hidesChrome)
                     }
                     ReceiverControlOverlay(
                         store: controlStore,
@@ -1063,36 +1302,88 @@ struct ReceiverScreen: View {
                         onSessionActions: sessionActionsAvailable ? { openSessionActions() } : nil)
                         // Stage Peek's All Apps covers the controls (`StagePeekAllAppsLayering`).
                         .stepsAside(forAllApps: workspaceVisible && model.workspace.launchpadOpen)
+                        .hiddenForFullScreen(fullScreenView.hidesChrome)
                     // Skydive Remote: opens the Skydive tray (only when the Mac speaks Skydive).
                     SkydiveTrayLauncher(host: model.skydive, controlStore: controlStore)
                         .padding(.top, 56)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .padding(effectiveSafeInsets.edgeInsets)
+                        .hiddenForFullScreen(fullScreenView.hidesChrome)
+                    if fullScreenView.showsExit {
+                        Button { exitFullScreen() } label: {
+                            Label("Exit Full Screen", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(.ultraThinMaterial, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .environment(\.colorScheme, .dark)
+                        .opacity(0.8)
+                        .padding(.top, 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(effectiveSafeInsets.edgeInsets)
+                        .accessibilityIdentifier("exitFullScreen")
+                    }
+                    // One-hold Talk and the Control chip: stable slots above the controls (and the
+                    // keyboard), inset from the rails, never on a fold. The same mic stays mounted
+                    // in View Only, while requesting Control, in Control and with the keyboard up.
+                    let micSafe = shownKeyboardRect != nil ? safePadArea : safeCanvas
+                    let micAvoiding = occupiedControlFrames + Array(scrollRailFrames.values)
+                        + (stagePeekHandle.map { [$0] } ?? []) + workspaceControls
+                    let micHard = divisions + occlusions
+                    let micFrame = ThumbMicPlacement.frame(safe: micSafe, avoiding: micAvoiding, hard: micHard,
+                                                          keeping: thumbMicSlot)
+                    let micSlot = micFrame.map { ThumbMicPlacement.Slot(safe: micSafe, frame: $0) }
+                    let chromeHidden = lockScreenShowing || showSettings || workspaceEditing || workspaceOverlayOpen
+                        || controlStore.moveViewActive || model.receiver.macLock != nil
+                    let promptShown = inputPrompt.kind != nil && !workspaceEditing && !workspaceOverlayOpen
+                        && !showsVideoOffChoice && !safeCanvas.isNull && !safeCanvas.isEmpty
+                    // Beside the controls: it hides when they do (auto-hide, full screen).
+                    let chipKind = chromeHidden || fullScreenView.hidesChrome || controlStore.autoHidden || demo != nil
+                        ? nil : ControlChip.kind(
+                        sessionLive: model.receiver.session.allowsLiveInput, macPV: model.receiver.macProtocolVersion,
+                        macState: controlStore.sessionInputState, macLocked: model.receiver.macLock != nil,
+                        userTurnedOff: controlStore.userTurnedOffInput, promptShowing: promptShown)
+                    let chipFrame = chipKind == nil ? nil : ThumbMicPlacement.slot(
+                        size: ControlChip.size, safe: micSafe, avoiding: micAvoiding + (micFrame.map { [$0] } ?? []),
+                        hard: micHard, trailingIsRight: false)
+                    // Agent alerts' bell: the next clear slot by the mic, clear of the chip too.
+                    let bellFrame = micFrame == nil ? nil : ThumbMicPlacement.slot(
+                        size: SkydiveThumbMicLayer.bellSize, safe: micSafe,
+                        avoiding: micAvoiding + [micFrame, chipFrame].compactMap { $0 }, hard: micHard)
+                    let promptFrame = promptShown ? inputPromptFrame(geo: geo, canvas: canvas, safeCanvas: safeCanvas,
+                                                                     workspaceVisible: workspaceVisible,
+                                                                     insets: effectiveSafeInsets, regions: reservedRegions,
+                                                                     clearOf: [micFrame, chipFrame, bellFrame].compactMap { $0 }) : nil
+                    if let chipKind, let chipFrame {
+                        ControlChipButton(kind: chipKind) {
+                            switch chipKind {
+                            case .exit: controlStore.turnOffControl { model.receiver.requestAllowInput($0) }
+                            case .request: controlStore.requestControl { model.receiver.requestAllowInput($0) }
+                            case .requesting: break
+                            }
+                        }
+                        .position(x: chipFrame.midX, y: chipFrame.midY)
+                        .transition(.opacity)
+                    }
+                    SkydiveThumbMicLayer(
+                        host: model.skydive,
+                        mic: model.skydive.mic,
+                        frame: micFrame,
+                        bellFrame: bellFrame,
+                        statusSafe: micSafe,
+                        statusAvoiding: micAvoiding + micHard + [promptFrame, chipFrame].compactMap { $0 },
+                        hidden: chromeHidden)
+                    .onAppear { thumbMicSlot = micSlot }
+                    .onChange(of: micSlot) { thumbMicSlot = $0 }
                     // Prompts and Stage Peek sit above the controls; Rearrange Controls takes
                     // every touch, so they step away while it's on (nothing reaches the Mac).
                     Group {
-                        if let kind = inputPrompt.kind, !workspaceEditing, !workspaceOverlayOpen, !showsVideoOffChoice,
-                           !safeCanvas.isNull, !safeCanvas.isEmpty {
-                            // Window mode: inside the selected pane, near its bottom, so it's clear which
-                            // window needs control; the pane, its tabs, zoom and pan stay as they are.
-                            let paneAnchor = workspaceVisible && model.workspace.windowMode ? model.workspace.activePaneRect.map { r -> CGPoint in
-                                let pic = workspacePicture(canvas: canvas).drawn
-                                return CGPoint(x: pic.minX + r.midX * pic.width,
-                                               y: min(pic.minY + r.maxY * pic.height - 34, geo.size.height - effectiveSafeInsets.bottom - 76))
-                            } : nil
-                            let promptWidth = min(280, max(44, safeCanvas.width - 24))
-                            let halfPromptWidth = promptWidth / 2
-                            let promptX = min(max(paneAnchor?.x ?? canvas.midX, safeCanvas.minX + halfPromptWidth),
-                                              safeCanvas.maxX - halfPromptWidth)
-                            let promptCentre = clearOfFolds(
-                                CGPoint(x: promptX,
-                                        y: paneAnchor?.y ?? shownKeyboardRect.map { canvas.minY + $0.maxY - 110 }
-                                            ?? geo.size.height - effectiveSafeInsets.bottom - 76),
-                                size: CGSize(width: promptWidth, height: 44), container: geo.size,
-                                regions: reservedRegions)
+                        if let kind = inputPrompt.kind, let promptFrame {
                             InputPromptButton(kind: kind) { _ = requestInputFromPrompt() }
-                                .frame(maxWidth: promptWidth)
-                                .position(promptCentre)
+                                .frame(maxWidth: promptFrame.width)
+                                .position(x: promptFrame.midX, y: promptFrame.midY)
                                 .transition(slideTransition(from: .bottom))
                         }
                         if showsVideoOffChoice, !choiceArea.isEmpty {
@@ -1242,9 +1533,15 @@ struct ReceiverScreen: View {
                     actions: ReceiverSessionActionsPolicy.actions(surfaceRetained: showsReceiverSurface,
                                                                   presentation: model.presentation,
                                                                   canLockMac: model.workspace.canLockMac,
-                                                                  canRearrangeControls: controlStore.canRearrangeControls),
+                                                                  canSleepMac: model.workspace.canSleepMac,
+                                                                  canRearrangeControls: controlStore.canRearrangeControls,
+                                                                  fullScreen: fullScreenView.active),
                     onAction: { chooseSessionAction($0) },
-                    onCancel: { dismissSessionActions() })
+                    onCancel: { dismissSessionActions() },
+                    switchChoices: macSwitchChoices,
+                    onSwitch: { beginMacSwitch($0) },
+                    readiness: model.skydive.tray.tray.connectionLive ? model.skydive.tray.power?.readiness : nil,
+                    fullScreenActive: fullScreenView.active)
                 .transition(.opacity)
             }
         }
@@ -1319,6 +1616,62 @@ struct ReceiverScreen: View {
                onDismiss: { model.receiver.pairingPrompt.notePresentationDismissed() }) {
             PairingConfirmationSheet(prompt: model.receiver.pairingPrompt)
         }
+        .confirmationDialog(macSwitchTitle, isPresented: macSwitchConfirming, titleVisibility: .visible) {
+            Button("Switch") { if let effect = macSwitch.confirm() { runMacSwitch(effect) } }
+                .accessibilityIdentifier("switchMacConfirm")
+            Button("Cancel", role: .cancel) { macSwitch.cancel() }
+        } message: {
+            Text(macSwitchInterruption ?? "")
+        }
+        .alert(macSwitchFailedTitle, isPresented: macSwitchFailed) {
+            if case .failed(let target, let from) = macSwitch.phase {
+                Button("Retry") { if let effect = macSwitch.retry() { runMacSwitch(effect) } }
+                if let from {
+                    Button("Return to \(pairedMacName(from))") { if let effect = macSwitch.returnToPrevious() { runMacSwitch(effect) } }
+                }
+                Button("Not Now", role: .cancel) { macSwitch.dismiss() }
+                    .accessibilityHint(Text("Stays on Home. \(pairedMacName(target)) isn't tried again by itself."))
+            }
+        } message: {
+            if case .failed(let target, _) = macSwitch.phase {
+                Text(model.wakeConnect.failureReason(forPeerID: target) ?? String(localized: "It didn't answer."))
+            }
+        }
+        .onReceive(siriSleepInbox.$pending) { if $0 != nil { handleSiriSleep() } }
+        .alert(siriSleepNote?.text ?? "", isPresented: Binding(get: { siriSleepNote != nil }, set: { if !$0 { siriSleepNote = nil } })) {
+            if let peerID = siriSleepNote?.connectPeerID, !model.receiver.connected {
+                Button("Connect") { model.wakeConnect.begin(peerID: peerID) }
+            }
+            Button("OK", role: .cancel) { siriSleepNote = nil }
+        }
+        // Full Screen is per session, and steps aside for anything that needs the controls.
+        .onChange(of: keyboardActive) { if $0 { fullScreenView.controlsNeeded() } }
+        .onChange(of: showSettings) { if $0 { fullScreenView.controlsNeeded() } }
+        .onChange(of: model.receiver.connected) {
+            if !$0 { fullScreenView.sessionEnded(); keyboardBeforeFullScreen = false; WatchBridge.shared.clearWatchStill() }
+        }
+        .onChange(of: appLock.isLocked) { if $0 { WatchBridge.shared.clearWatchStill() } }
+        // The old session ended: now the new one may start. Then only the Mac's own answer counts.
+        .onChange(of: model.receiver.connected) { connected in
+            if !connected, let effect = macSwitch.left() { runMacSwitch(effect) }
+            if connected, let peerID = model.receiver.connectedMacPeerID { macSwitch.connected(peerID: peerID) }
+        }
+        .onChange(of: model.wakeConnect.attempt) { _ in
+            if case .connecting(let target, _) = macSwitch.phase, model.wakeConnect.failed(forPeerID: target) {
+                macSwitch.connectFailed(peerID: target)
+            }
+        }
+        .sheet(item: $pasteDraft) { draft in
+            let host = model.workspace.hostName
+            PasteToMacSheet(text: draft.text,
+                            macName: host.isEmpty ? String(localized: "your Mac") : host,
+                            canType: inputReachesMac,
+                            canUseMacClipboard: model.workspace.clipboard.canSendToMac,
+                            onType: { model.receiver.sendKeyboardText($0) },
+                            onMacClipboard: { text in
+                                model.workspace.clipboard.sendLocal(ClipLocalContent(items: [[(kind: .text, data: Data(text.utf8))]], files: []))
+                            })
+        }
         .sessionInvitationPrompt(receiver: model.receiver, waits: whatsNewSheetVisible)
         .onChange(of: model.receiver.pairingSuccessCount) { count in
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -1337,22 +1690,6 @@ struct ReceiverScreen: View {
                 .padding(.top, 8)
                 .padding(.horizontal, 16)
         }
-        .overlay(alignment: .top) {
-            if let on = model.workspace.privacyShieldNotice, !privacyNoticeDismissed {
-                let dismissNotice = { withAnimation(.easeOut(duration: 0.2)) { privacyNoticeDismissed = true } }
-                HStack(spacing: 8) {
-                    Label(on ? "Privacy Shield is on: the Mac's screen is covered" : "Privacy Shield is off: the Mac's screen shows this session",
-                          systemImage: on ? "eye.slash.fill" : "eye")
-                        .font(.footnote.weight(.semibold))
-                    BannerCloseButton(onDismiss: dismissNotice)
-                }
-                .padding(.leading, 14).padding(.trailing, 4)
-                .background(.regularMaterial, in: Capsule())
-                .dismissibleSessionNotice(onDismiss: dismissNotice)
-                .padding(.top, 52).padding(.horizontal, 16)
-                .transition(slideTransition(from: .top))
-            }
-        }
         .task(id: trackpadGuideContext) {
             guard let inWindow = trackpadGuideContext else { model.receiver.stopTrackpadLayout(); return }
             while !Task.isCancelled {
@@ -1361,8 +1698,6 @@ struct ReceiverScreen: View {
             }
         }
         .onDisappear { model.receiver.stopTrackpadLayout() }
-        .animation(.easeInOut(duration: 0.25), value: model.workspace.privacyShieldNotice)
-        .onChange(of: model.workspace.privacyShieldNotice) { _ in privacyNoticeDismissed = false }
         .onChange(of: model.receiver.videoEnabled) { enabled in
             if enabled { videoOffChoiceDismissed = false }
         }
@@ -1411,6 +1746,27 @@ struct ReceiverScreen: View {
                     .transition(slideTransition(from: .top))
             }
         }
+        // Connect from Anywhere, offered on a trusted connection to a Mac with a relay.
+        .overlay(alignment: .top) {
+            if let peerID = relayOfferPeerID {
+                ConnectFromAnywhereOffer(
+                    macName: model.workspace.hostName,
+                    onTurnOn: { relayEnrollment.turnOn(peerID: peerID) },
+                    onNotNow: { relayEnrollment.dismissOffer(peerID: peerID) })
+                    .padding(.top, 12)
+                    .padding(.horizontal, 16)
+                    .transition(slideTransition(from: .top))
+            }
+        }
+        .task(id: relayOfferPeerID) {
+            guard let peerID = relayOfferPeerID else { return }
+            try? await Task.sleep(for: .seconds(voiceOverEnabled ? 60 : 30))
+            guard !Task.isCancelled else { return }
+            relayOfferHidden.insert(peerID)
+        }
+        // Agent alerts: the in-app banner, the card after a tap, and their settings sheet.
+        .overlay(alignment: .top) { AgentAlertOverlay() }
+        .onAppear { AgentAlertCenter.shared.attach(model) }
         // The Mac's displays are asleep: no stale picture, and one explicit way to wake it (#255).
         .modifier(MacAsleepCoverOverlay(
             receiver: model.receiver, macName: model.workspace.hostName, sessionOnScreen: coverSessionOnScreen,
@@ -1514,8 +1870,7 @@ struct ReceiverScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: ReceiverAdaptiveState.suggestionNotification)) { _ in
             showDataSuggestion = true
         }
-        .task { await versionGate.check() }
-        // Merge the connected Mac's compatibility signal into the same gate.
+        // The connected Mac's compatibility signal.
         .onReceive(model.receiver.$peerSignal) { versionGate.applyPeer($0) }
         .onReceive(NotificationCenter.default.publisher(for: .deviceDidShake)) { _ in
             // Not over the Rearrange Controls sheet, which keeps input from the Mac until it has gone,
@@ -1528,6 +1883,8 @@ struct ReceiverScreen: View {
             Log.info("scenePhase -> \(String(describing: phase))")
             switch phase {
             case .active:
+                offerAppUnlock()
+                installWatchHooks()
                 model.sceneDidActivate()
                 ReceiverModel.publishEffectiveRefresh()
                 // Copied in another app meanwhile? (Reading may make iOS ask; see Settings ▸ Clipboard.)
@@ -1537,6 +1894,8 @@ struct ReceiverScreen: View {
                 // already up while inactive), and the Mac sends no more of its frames.
                 if lockScreenShowing || model.lockScreenFlow.isShowing { model.hideLockScreen() }
                 model.sceneDidBackground()
+                appLock.leftApp(pictureInPicture: model.pictureInPicture.isShowingWindow)
+                appLockPrompted = false
             default: break
             }
             // M4: never hold the keyboard responder while backgrounded.
@@ -1547,10 +1906,22 @@ struct ReceiverScreen: View {
         .onAppear { model.receiver.setLocalInputSurfaceOpen(localInputSurfaceOpen) }
         .onChange(of: localInputSurfaceOpen) { model.receiver.setLocalInputSurfaceOpen($0) }
         .onAppear { model.pictureInPicture.update(pictureInPictureConditions) }
+        // App lock: the cover sits over everything, sheets included; nothing reaches the Mac under it.
+        .onAppear {
+            showAppLockCover()
+            if scenePhase == .active { offerAppUnlock() }
+        }
+        .onChange(of: appLockCover) { _ in showAppLockCover() }
+        .onChange(of: appLock.isLocked) { locked in
+            guard locked else { return }
+            keyboardActive = false
+            pasteDraft = nil
+        }
         .onChange(of: pictureInPictureConditions) { model.pictureInPicture.update($0) }
         // The receiver surface is covered while the picture is in the
         // floating window; typing into it blind makes no sense.
         .onChange(of: model.pictureInPicture.isShowingWindow) { showing in
+            if !showing { appLock.pictureInPictureEnded(appActive: scenePhase == .active) }
             if showing { keyboardActive = false }
         }
         // M4: close the keyboard the moment it stops being usable — peer too
@@ -1646,6 +2017,8 @@ struct ReceiverScreen: View {
         .onReceive(NotificationCenter.default.publisher(
             for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             Log.info("protected data will become unavailable (device locking)")
+            appLock.deviceLocked()
+            WatchBridge.shared.clearWatchStill()
             model.deviceWillLock()
         }
         .onReceive(NotificationCenter.default.publisher(
@@ -1696,7 +2069,8 @@ struct ReceiverScreen: View {
             if Self.chromeFixtureEnabled {
                 // The inner geometry can prepare the simulated session before this
                 // callback is installed. Publish its grant again once it can be observed.
-                model.receiver.applyAllowInputStateChangeUpdate(.allowed)
+                model.receiver.applyAllowInputStateChangeUpdate(
+                    ProcessInfo.processInfo.environment["MEOW_UITEST_VIEW_ONLY"] == "1" ? .off : .allowed)
                 return
             }
             #endif
@@ -1806,7 +2180,29 @@ extension ReceiverScreen {
         receiver.noteWorkspaceEvent(.features(features))
         receiver.noteWorkspaceEvent(.mode(window: true))
         receiver.applyMacProtocolVersionUpdate(WireProtocol.version)
-        receiver.applyAllowInputStateChangeUpdate(.allowed)
+        // `MEOW_UITEST_VIEW_ONLY=1`: start in View Only; Request Control and
+        // Turn Off are answered as a Mac would (the owner allows after a moment).
+        if ProcessInfo.processInfo.environment["MEOW_UITEST_VIEW_ONLY"] == "1" {
+            receiver.applyAllowInputStateChangeUpdate(.off)
+            receiver.onFixtureAllowInputRequest = { [weak receiver] allowed in
+                guard let receiver else { return }
+                guard allowed else { return receiver.applyAllowInputStateChangeUpdate(.off) }
+                receiver.applyAllowInputStateChangeUpdate(.requesting)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak receiver] in
+                    receiver?.applyAllowInputStateChangeUpdate(.allowed)
+                }
+            }
+        } else {
+            receiver.applyAllowInputStateChangeUpdate(.allowed)
+        }
+        if ProcessInfo.processInfo.environment["MEOW_UITEST_TALK"] == "1" { model.skydive.adoptFixtureHello() }
+        if ProcessInfo.processInfo.environment["MEOW_UITEST_TALK_HELD"] == "1" { model.skydive.adoptFixtureHeldSkydive() }
+        if ProcessInfo.processInfo.environment["MEOW_UITEST_APPLOCK"] == "1" { appLock.lockForUITest() }
+        // Paste to Mac's review, as if the person had pasted this ("\\n" stands for a line break).
+        if let paste = ProcessInfo.processInfo.environment["MEOW_UITEST_PASTE"] {
+            let text = paste.replacingOccurrences(of: "\\n", with: "\n")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { pasteDraft = PasteToMacDraft(text: text) }
+        }
         if Self.chromeFixtureTracesPointerButtons {
             receiver.onFixturePointerButton = { button in
                 DispatchQueue.main.async { chromeFixturePointerButtons.append(button) }
@@ -2084,11 +2480,15 @@ extension ControlReservedRegion {
 /// state exposes at most one interruption at a time.
 struct ReceiverInterruptionOverlay: View {
     let interruption: ReceiverSessionInterruption
+    /// Replaces the message ("Waiting for Wi-Fi").
+    var note: String? = nil
     let onReconnect: () -> Void
     let onBackToHome: () -> Void
 
+    private var message: String { note ?? interruption.message }
+
     private func announce() {
-        UIAccessibility.post(notification: .announcement, argument: "\(interruption.title). \(interruption.message)")
+        UIAccessibility.post(notification: .announcement, argument: "\(interruption.title). \(message)")
     }
 
     var body: some View {
@@ -2101,13 +2501,20 @@ struct ReceiverInterruptionOverlay: View {
             }
             Text(interruption.title)
                 .font(.headline)
-            Text(interruption.message)
+            Text(message)
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
             if interruption.offersManualReconnect {
-                Button("Reconnect", action: onReconnect)
+                Button("Retry now", action: onReconnect)
                     .buttonStyle(.borderedProminent)
                     .padding(.top, 6)
+                    .accessibilityIdentifier("retryNow")
+            } else if interruption.offersRetryNow {
+                Button("Retry now", action: onReconnect)
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("retryNow")
             }
             // A stuck/failed/incompatible peer must not trap the user on
             // this screen forever — this cancels recovery for the current
@@ -2127,7 +2534,7 @@ struct ReceiverInterruptionOverlay: View {
         // Failed/incompatible states now have something to tap too; only
         // pause and active reconnection must not swallow touches the
         // receiver surface below might still want.
-        .allowsHitTesting(interruption.offersManualReconnect || interruption.offersBackToHome)
+        .allowsHitTesting(interruption.offersRetryNow || interruption.offersBackToHome)
         .animation(.snappy(duration: 0.2), value: interruption)
         .accessibilityElement(children: .contain)
         // Connection lost / reconnecting appears on its own: say it once per change.
@@ -2137,104 +2544,6 @@ struct ReceiverInterruptionOverlay: View {
 }
 
 // MARK: - Overflow marquee
-
-/// One-line text that only animates when it doesn't fit: it clips, pauses,
-/// slowly scrolls to reveal the end, pauses, and scrolls back. Fitting text
-/// is static. With Reduce Motion, overflowing text is shrunk slightly and
-/// tail-truncated instead of animating. Non-interactive, so taps pass through
-/// to the enclosing Button.
-struct OverflowMarqueeText: View {
-    private struct WidthKey: PreferenceKey {
-        static let defaultValue: CGFloat = 0
-        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-    }
-
-    let text: LocalizedStringKey
-    var font: Font = .subheadline.weight(.semibold)
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var textWidth: CGFloat = 0
-    @State private var containerWidth: CGFloat = 0
-    @State private var offset: CGFloat = 0
-
-    init(_ text: LocalizedStringKey) { self.text = text }
-
-    private static let fadeWidth: CGFloat = 12
-
-    /// Masks only the text (the button's own background is untouched). While
-    /// scrolling, each edge fades in proportion to how far the text has moved
-    /// off it, so the resting position stays fully opaque; otherwise the mask
-    /// is a plain clip.
-    @ViewBuilder
-    private var edgeFadeMask: some View {
-        if animates {
-            let fade = Self.fadeWidth
-            let left = Double(min(1, max(0, -offset / fade)))
-            let right = Double(min(1, max(0, (overflow + offset) / fade)))
-            HStack(spacing: 0) {
-                LinearGradient(colors: [.black.opacity(1 - left), .black],
-                               startPoint: .leading, endPoint: .trailing)
-                    .frame(width: fade)
-                Rectangle()
-                LinearGradient(colors: [.black, .black.opacity(1 - right)],
-                               startPoint: .leading, endPoint: .trailing)
-                    .frame(width: fade)
-            }
-        } else {
-            Rectangle()
-        }
-    }
-
-    private var overflow: CGFloat { max(0, textWidth - containerWidth) }
-    private var animates: Bool { overflow > 1 && !reduceMotion }
-
-    var body: some View {
-        // Flexible base: takes the space offered, one line tall.
-        Text(text)
-            .font(font)
-            .lineLimit(1)
-            .minimumScaleFactor(reduceMotion ? 0.75 : 1)
-            .opacity(reduceMotion ? 1 : 0)
-            .background(GeometryReader { proxy in
-                Color.clear.preference(key: WidthKey.self, value: proxy.size.width)
-            }.hidden())
-            .onPreferenceChange(WidthKey.self) { containerWidth = $0 }
-            .overlay(alignment: .leading) {
-                if !reduceMotion {
-                    Text(text)
-                        .font(font)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .offset(x: offset)
-                        .background(GeometryReader { proxy in
-                            Color.clear.preference(key: TextWidthKey.self, value: proxy.size.width)
-                        })
-                        .onPreferenceChange(TextWidthKey.self) { textWidth = $0 }
-                }
-            }
-            .mask { edgeFadeMask }
-            .accessibilityLabel(text)
-            .task(id: animates ? overflow : 0) {
-                offset = 0
-                guard animates else { return }
-                let duration = Double(overflow) / 24
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    guard !Task.isCancelled else { break }
-                    withAnimation(.linear(duration: duration)) { offset = -overflow }
-                    try? await Task.sleep(nanoseconds: UInt64((duration + 1.0) * 1_000_000_000))
-                    guard !Task.isCancelled else { break }
-                    withAnimation(.linear(duration: duration)) { offset = 0 }
-                    try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
-                }
-            }
-    }
-
-    private struct TextWidthKey: PreferenceKey {
-        static let defaultValue: CGFloat = 0
-        static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-    }
-}
 
 // MARK: - Idle view (no Mac connected) — regular iOS look, follows light/dark
 
@@ -2287,6 +2596,9 @@ struct IdleView: View {
     @State private var remoteRefresh = 0
     /// How each Mac's last Remote Access knock ended: the row's reason after a failed Connect.
     @ObservedObject private var knockOutcomes = RemoteKnockOutcomes.shared
+    /// Connect from Anywhere: which Macs have it, and what the relay last said about each.
+    @ObservedObject private var relayEnrollment = RelayReceiverEnrollment.shared
+    @ObservedObject private var relayReachability = RelayReachability.shared
     @State private var forgetConfirmation = PeerForgetPrompt()
     // Cat Mode's only effect here: a purely decorative paw accent next to
     // the MeowDisplay wordmark. Reads straight from storage rather than
@@ -2600,11 +2912,14 @@ struct IdleView: View {
         let hasRemote: Bool
         /// The Mac says macOS blocks it from connecting to devices (Local Network privacy).
         var localNetworkBlocked = false
+        /// Connect from Anywhere is on for this Mac.
+        var hasRelay = false
     }
 
     /// Paired Macs, by name (`PairedMacList`).
     private func homeMacs() -> [HomeMac] {
         _ = remoteRefresh
+        _ = relayEnrollment.revision
         let remoteIDs = Set(RemoteEndpointStore.allPeerIDs(role: .receiverRole))
         let nearby = Dictionary(receiver.nearbyPairedMacs.map { ($0.peerID, $0) }, uniquingKeysWith: { first, _ in first })
         let rows = PairedMacList.rows(pinned: TrustStore.shared.pinnedPeers())
@@ -2612,7 +2927,8 @@ struct IdleView: View {
             let near = nearby[row.peerID]
             return HomeMac(id: "paired-" + row.peerID, name: row.name, peerID: row.peerID,
                            nearby: near?.result, switchedOut: near?.availability == .switchedOut,
-                           hasRemote: remoteIDs.contains(row.peerID), localNetworkBlocked: near?.localNetworkBlocked ?? false)
+                           hasRemote: remoteIDs.contains(row.peerID), localNetworkBlocked: near?.localNetworkBlocked ?? false,
+                           hasRelay: RelayReceiverConnector.isEnrolled(peerID: row.peerID))
         }
     }
 
@@ -2790,23 +3106,39 @@ struct IdleView: View {
             return String(localized: "The Mac can't connect: on the Mac, turn on Moonlid in System Settings ▸ Privacy & Security ▸ Local Network")
         }
         if wakeConnect.isRunning(forPeerID: peerID) {
-            return remoteProgress(mac, peerID: peerID)?.text ?? wakeConnect.statusLabel
+            let status = remoteProgress(mac, peerID: peerID)?.text ?? wakeConnect.statusLabel
+            // iOS refused the wake broadcast: say so plainly, with what still works.
+            return wakeConnect.wakeUnavailableNote.map { status + "\n" + $0 } ?? status
         }
         if wakeConnect.failed(forPeerID: peerID) {
+            if mac.hasRelay, mac.nearby == nil, let relay = relayProblemText(peerID: peerID) { return relay }
             return remoteProblem(mac, peerID: peerID)?.summary(deviceKind: deviceKind) ?? remoteStatusText(peerID: peerID)
         }
         if mac.switchedOut { return String(localized: "Switched Out") }
         if mac.nearby != nil { return String(localized: "Nearby") }
+        if mac.hasRelay, relayReachability.state(peerID: peerID) == .macOffline {
+            return String(localized: "Mac unreachable: it must be awake, online and running Moonlid")
+        }
         if mac.hasRemote { return String(localized: "Remote") }
+        if mac.hasRelay { return String(localized: "Remote · Relay") }
         return String(localized: "Not found")
+    }
+
+    /// What the relay said after a Connect that failed, in plain words.
+    private func relayProblemText(peerID: String) -> String? {
+        switch relayReachability.state(peerID: peerID) {
+        case .macOffline?: return String(localized: "Mac unreachable: it must be awake, online and running Moonlid")
+        case .relayProblem?: return String(localized: "Couldn't reach your relay. Check this \(deviceKind)'s internet connection.")
+        default: return nil
+        }
     }
 
     /// Contacting your Mac / Waiting for your Mac to connect while a Connect
     /// over Remote runs, from this device's knock (`RemoteConnectRowStatus`).
     private func remoteProgress(_ mac: HomeMac, peerID: String) -> RemoteConnectRowStatus.Progress? {
         RemoteConnectRowStatus.progress(stage: wakeConnect.attempt.stage,
-                                        wakePacketsSent: wakeConnect.attempt.wolBurstsSent,
-                                        hasSavedAddress: mac.hasRemote,
+                                        wakePacketsSent: wakeConnect.attempt.wolDelivered,
+                                        hasSavedAddress: mac.hasRemote || mac.hasRelay,
                                         lastKnock: knockOutcomes.outcome(forPeerID: peerID)?.result)
     }
 
@@ -2833,7 +3165,8 @@ struct IdleView: View {
 
     /// One session at a time: only the session's own Mac is Connected.
     private func sessionRole(_ mac: HomeMac) -> HomeMacSessionRole {
-        .resolve(rowPeerID: mac.peerID, sessionMacPeerID: receiver.connectedMacPeerID,
+        .resolve(rowPeerID: mac.peerID,
+                 sessionMacPeerID: receiver.connectedMacPeerID ?? (keptSession != nil ? receiver.sessionMacPeerID : nil),
                  sessionActive: receiver.connected || keptSession != nil)
     }
 
@@ -2842,7 +3175,20 @@ struct IdleView: View {
         let role = sessionRole(mac)
         let peerID = mac.peerID
         Group {
-            if role == .current, let keptSession {
+            if role == .current, let keptSession, !receiver.connected {
+                // The kept session lost its Mac: the same fresh connect as
+                // the stream's Retry now, then back to the stream to watch it.
+                Button("Connect") {
+                    knockOutcomes.reset(peerID: peerID)
+                    receiver.reconnectNow()
+                    keptSession.onResume()
+                }
+                .buttonStyle(.borderedProminent)
+                .fixedSize()
+                .accessibilityLabel(Text("Connect to \(mac.name)"))
+                .accessibilityInputLabels([Text("Connect to \(mac.name)"), Text("Connect")])
+                .accessibilityIdentifier("reconnectSessionRow")
+            } else if role == .current, let keptSession {
                 Button("Resume", action: keptSession.onResume)
                     .buttonStyle(.borderedProminent)
                     .fixedSize()
@@ -2931,6 +3277,11 @@ struct IdleView: View {
                     }
                 } else {
                     Button("Add Address…") { presentRemoteSettings(peerID: peerID) }
+                }
+                if mac.hasRelay {
+                    Button("Turn Off Connect from Anywhere", role: .destructive) {
+                        relayEnrollment.turnOff(peerID: peerID)
+                    }
                 }
                 Button("Forget…", role: .destructive) {
                     forgetConfirmation.request(peerID: peerID, name: mac.name)
@@ -3570,6 +3921,9 @@ final class ReceiverModel: ObservableObject {
         case .linger:
             Log.info("app switched away — keeping the session, rendering paused")
             lingerInBackground()
+        case .holdLocked:
+            Log.info("backgrounded by device lock during Picture in Picture — keeping the session, hidden")
+            holdSessionWhileLocked()
         }
     }
 
@@ -3587,21 +3941,58 @@ final class ReceiverModel: ObservableObject {
     }
 
     func deviceWillLock() {
-        Log.info("device locking — sleeping now")
-        pictureInPicture.deviceWillLock()
-        goToSleep()
+        // Decided before anything is torn down, from Picture in Picture's state
+        // as it was (`ReceiverPictureInPictureLifecycle.deviceWillLock`): the
+        // window's stop and this notification arrive in either order.
+        switch pictureInPicture.deviceWillLock() {
+        case .sleep:
+            Log.info("device locking — sleeping now")
+            goToSleep()
+        case .holdLocked:
+            Log.info("device locking during Picture in Picture — keeping the session, hidden")
+            holdSessionWhileLocked()
+        }
     }
 
     /// Unlock arrives via the protected-data notification, which also fires
     /// when the user unlocks into ANOTHER app while we sit in the background
     /// — don't re-arm the listener or unpause rendering off-screen there;
-    /// the real return still comes through scenePhase.
+    /// the real return still comes through scenePhase. The one exception: a
+    /// Picture in Picture window that outlived a held lock shows the live
+    /// picture again (unless App Lock is locked, which closes it).
     func deviceDidUnlock() {
-        guard UIApplication.shared.applicationState == .active else {
+        let active = UIApplication.shared.applicationState == .active
+        switch pictureInPicture.deviceDidUnlock(appActive: active, appLocked: AppLockController.shared.isLocked) {
+        case .resumeWindow:
+            Log.info("unlocked into another app — Picture in Picture shows the kept session again")
+            resumeFromLinger()
+            return
+        case .closeWindowForAppLock, .stayHidden:
+            Log.info("unlocked into another app — session kept, hidden until the app returns")
+            return
+        case .none:
+            break
+        }
+        guard active else {
             Log.info("unlocked while backgrounded — staying dormant")
             return
         }
         sceneDidActivate()
+    }
+
+    /// Locked while Picture in Picture had the stream: no `sleeping`, no
+    /// close. The session is kept exactly as a background linger keeps it
+    /// (recovery parked, the kernel still accepting the Mac's redials), and a
+    /// locked phone neither shows, plays, sends nor captures anything: the
+    /// picture is retired from the layer, local audio stops, held input is
+    /// released and the microphone stops (it never restarts by itself).
+    /// Coming back reconnects to the same trusted Mac through the usual
+    /// recovery; an explicit Disconnect, a force quit or lost trust still end it.
+    private func holdSessionWhileLocked() {
+        receiver.releaseLocalInput()
+        if skydive.mic.state.isLive { skydive.mic.stop(.backgrounded) }
+        receiver.hidePictureWhileLocked()
+        lingerInBackground()
     }
 
     /// User swiped the app away (or iOS terminates us while still running):
@@ -4185,7 +4576,7 @@ struct VideoLayerView: UIViewRepresentable {
             guard let previous, previous != location, let receiver else { return }
             let dx = location.x - previous.x
             let dy = location.y - previous.y
-            if receiver.macProtocolVersion >= WireProtocol.trackpadPointsWireVersion {
+            if receiver.macSupported {
                 receiver.sendPointerMoveRelative(dx: dx, dy: dy, trackpad: true, workspaceTrackpad: windowTrackpad)
             } else if let scale = ordinaryRemoteScrollScale, !windowTrackpad {
                 receiver.sendPointerMoveRelative(dx: dx / scale, dy: dy / scale)
@@ -4220,7 +4611,7 @@ struct VideoLayerView: UIViewRepresentable {
                         guard allowsInput else { continue }
                         relativeHardwarePointerLocation = location
                         receiver.sendPointerDown(button: button, clickCount: max(t.tapCount, 1),
-                                                 trackpad: receiver.macProtocolVersion >= WireProtocol.trackpadPointsWireVersion,
+                                                 trackpad: receiver.macSupported,
                                                  workspaceTrackpad: windowTrackpad)
                     }
                     heldPointerButtons[key] = (button, windowTrackpad)
@@ -4725,7 +5116,7 @@ struct VideoLayerView: UIViewRepresentable {
         }
 
         private func usesTrackpadPoints(_ receiver: StreamReceiver) -> Bool {
-            pointerEngine.inputMode == .trackpad && receiver.macProtocolVersion >= WireProtocol.trackpadPointsWireVersion
+            pointerEngine.inputMode == .trackpad && receiver.macSupported
                 && (!videoEnabled || !receiver.windowModeActive || sequencePaneKind == .trackpad)
         }
 
@@ -5113,6 +5504,14 @@ struct VideoLayerView: UIViewRepresentable {
                 })
             }
             if allowsInput {
+                // The three-finger gestures, as actions (GestureGuide): the same message the fingers send.
+                for gesture in [ReceiverGesture.missionControl, .appExpose, .nextSpace, .previousSpace, .showDesktop] {
+                    actions.append(UIAccessibilityCustomAction(name: gesture.title) { [weak self] _ in
+                        guard let self, self.allowsInput else { return false }
+                        self.receiver?.sendGesture(name: gesture.rawValue)
+                        return true
+                    })
+                }
                 if let strip = scrollStrips.first(where: { $0.edge.isVertical && !$0.isHidden }) {
                     actions.append(UIAccessibilityCustomAction(name: String(localized: "Scroll Up")) { _ in
                         strip.accessibilityDecrement()
@@ -6899,7 +7298,10 @@ struct VideoLayerView: UIViewRepresentable {
             #endif
             for touch in touches {
                 let viewPoint = touch.location(in: self)
-                let norm = normalized(viewPoint).map { CGPoint(x: $0.x, y: $0.y) }
+                var norm = normalized(viewPoint).map { CGPoint(x: $0.x, y: $0.y) }
+                // Simulator style: a touch off the picture (letterbox, past an edge) presses nothing,
+                // rather than pinning to the Mac screen's edge.
+                if pointerEngine.touchStyle == .simulator, !presentedTransform().containsViewPoint(viewPoint) { norm = nil }
                 let enginePhase: PointerTouchSample.Phase
                 switch phase {
                 case "began": enginePhase = .began
@@ -7107,7 +7509,7 @@ struct VideoLayerView: UIViewRepresentable {
             // gating state that decides whether anything downstream can
             // act on them.
             Log.info("inputTrace: routeTouches phase=\(phase) touches=\(touches.count) "
-                     + "allowsInput=\(allowsInput) macSupportsPointerWire=\(receiver?.macSupportsPointerWire ?? false) "
+                     + "allowsInput=\(allowsInput) macSupported=\(receiver?.macSupported ?? false) "
                      + "displayState=\(String(describing: receiver?.displayState)) connected=\(receiver?.connected ?? false)")
             #endif
             if phase == "began" {
@@ -7124,7 +7526,7 @@ struct VideoLayerView: UIViewRepresentable {
             }
             let pencil = routedTouches.filter { isPencil($0) }
             let allFingers = routedTouches.filter { isFinger($0) }
-            let usePencilWire = receiver?.macSupportsPencilWire ?? false
+            let usePencilWire = receiver?.macSupported ?? false
 
             if videoEnabled, !pencil.isEmpty {
                 if usePencilWire {
@@ -7174,7 +7576,7 @@ struct VideoLayerView: UIViewRepresentable {
 
             // Palm rejection: ignore resting fingers while the pen is down.
             if !finger.isEmpty && !inputEngine.hasActivePen {
-                if receiver?.macSupportsPointerWire ?? false {
+                if receiver?.macSupported ?? false {
                     handlePointerFingerTouches(phase, finger, event)
                 } else if videoEnabled {
                     send(phase, finger, event)
@@ -7792,6 +8194,46 @@ private struct WindowModePrompt: View {
             guard !voiceOverEnabled else { return }
             try? await Task.sleep(nanoseconds: 8_000_000_000)
             if !Task.isCancelled { onNo() }
+        }
+    }
+}
+
+/// Exit Control while this device has Control; Request Control after
+/// leaving it. Same look as the Request Control prompt, smaller.
+private struct ControlChipButton: View {
+    let kind: ControlChip.Kind
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if kind == .requesting {
+                    ProgressView().controlSize(.mini).tint(.white)
+                } else {
+                    Image(systemName: kind == .exit ? "hand.raised.slash" : "hand.point.up.left")
+                }
+                Text(title).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .frame(height: ControlChip.size.height)
+            .background(Capsule().fill(Color(white: 0.16).opacity(0.9)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: ControlChip.size.width)
+        .disabled(kind == .requesting)
+        .accessibilityHint(kind == .exit ? Text("Returns to View Only. The stream and Talk stay on.")
+                                         : Text("Asks your Mac to let this device control it."))
+        .accessibilityIdentifier(kind == .exit ? "exitControl" : "controlChipRequest")
+    }
+
+    private var title: String {
+        switch kind {
+        case .exit: String(localized: "Exit Control")
+        case .request: String(localized: "Request Control")
+        case .requesting: String(localized: "Requesting…")
         }
     }
 }
@@ -8436,4 +8878,15 @@ struct NaturalTouchHint: View {
 
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+
+private extension View {
+    /// Full Screen: out of sight, out of touch and out of VoiceOver, while keeping
+    /// its place so Talk and the frames it avoids don't move.
+    func hiddenForFullScreen(_ hidden: Bool) -> some View {
+        opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
+    }
 }

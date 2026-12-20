@@ -1,11 +1,9 @@
 import SwiftUI
-import Sparkle
 
-/// The macOS application itself — permissions, app behavior, updates.
+/// The macOS application itself — permissions and app behavior.
 struct SystemSettingsView: View {
     @ObservedObject var controller: SenderController
     @ObservedObject var permissions: PermissionMonitor
-    let updater: SPUStandardUpdaterController?
 
     // Cat Mode (hidden easter egg — nine taps on the About/version row
     // below). Local-only presentation state: never synced, never on the
@@ -77,7 +75,6 @@ struct SystemSettingsView: View {
                 Text("Turning this off only stops automatic connecting — Connect, Reconnect, and Wake & Connect still work, and an active session stays connected.")
             }
 
-            PrivacyShieldSettingsSection()
             StageManagerSettingsSection()
 
             Section("App Behavior") {
@@ -122,20 +119,16 @@ struct SystemSettingsView: View {
                 Text("Availability")
             }
 
+            SleepFromDevicesSection()
+
             SkydiveBlackoutSection(host: controller.skydive)
             SkydiveMicSection(host: controller.skydive)
-            SkydiveAgentSection(agents: controller.skydive.agents)
+            SkydiveTalkSection(host: controller.skydive)
+            SkydiveAgentSection(agents: controller.skydive.agents, host: controller.skydive)
+            AgentAlertSettingsSection(service: AgentAlertService.shared)
             SkydiveRecoverySection(helper: controller.skydive.recoveryHelper)
 
             SessionDiscoverySection(controller: controller)
-
-            Section("Updates") {
-                if let updater {
-                    CheckForUpdatesView(updater: updater)
-                } else {
-                    Text("Updater unavailable").font(.caption).foregroundStyle(.secondary)
-                }
-            }
 
             Section("Support") {
                 Button("Reveal Log Files in Finder") { Log.revealInFinder() }
@@ -259,5 +252,23 @@ private struct SessionDiscoverySection: View {
         }
         .onChange(of: enabled) { _, _ in controller.refreshSenderAdvertisement() }
         .onDisappear { controller.refreshSenderAdvertisement() }
+    }
+}
+
+/// Sleep Mac from a paired iPhone or iPad (Session Actions, Siri). Off until
+/// the owner turns it on here; each request also needs control and the
+/// device's own confirmation, and is never retried.
+private struct SleepFromDevicesSection: View {
+    @AppStorage(SleepMacPolicy.allowKey) private var allow = false
+
+    var body: some View {
+        Section {
+            Toggle("Allow Paired Devices to Sleep This Mac", isOn: $allow)
+            Text("A paired device with control can put this Mac to sleep after you confirm on the device. Moonlid answers before the Mac sleeps, never changes sleep settings and doesn't sleep the Mac while sleep is turned off or a file transfer is running.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text("Sleep from Paired Devices")
+        }
     }
 }

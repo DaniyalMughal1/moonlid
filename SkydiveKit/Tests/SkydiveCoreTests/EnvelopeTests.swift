@@ -69,7 +69,13 @@ struct KeyComboWireTests {
         #expect(KeyCombo.controlSpace.hidUsage == 44)
         #expect(KeyCombo.returnKey.hidUsage == 40)
         #expect(KeyCombo.escape.hidUsage == 41)
-        #expect(KeyCombo(keyCode: 0x00, modifiers: [], keyLabel: "A").hidUsage == nil)
+        #expect(KeyCombo(keyCode: 0x00, modifiers: [], keyLabel: "A").hidUsage == 0x04)
+        // ⌘D must really be D (usage 7) and survive a settings round trip, not just look like "⌘D".
+        let decoded = try! JSONDecoder().decode(KeyCombo.self, from: JSONEncoder().encode(KeyCombo.commandD))
+        #expect(decoded == .commandD && decoded.hidUsage == 0x07 && decoded.wireModifiers == ["command"])
+        #expect(decoded.symbolLabel == "⌘D")
+        // Keys outside the table are refused, never guessed (keypad Clear).
+        #expect(KeyCombo(keyCode: 0x47, modifiers: [], keyLabel: "Clear").hidUsage == nil)
     }
 
     @Test func modifiersUseWireNames() {

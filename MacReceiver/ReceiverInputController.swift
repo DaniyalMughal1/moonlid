@@ -36,10 +36,9 @@ final class ReceiverInputController: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] connected, version in
                 guard let self else { return }
-                // `allowInputRequest` (pv 8) is the newest message this
-                // needs; pointer (5) and keyboard (4) predate it.
+                // Until the Mac's welcome its version is `assumedWhenAbsent`.
                 self.forwarder.setConnected(connected,
-                                            inputSupported: version >= WireProtocol.allowInputWireVersion)
+                                            inputSupported: version >= WireProtocol.minSupportedPeer)
                 self.refreshStatus()
             }
             .store(in: &cancellables)
@@ -104,7 +103,6 @@ final class ReceiverInputController: ObservableObject {
 
     func requestControl() { perform(forwarder.requestControl()) }
     func releaseControl() { perform(forwarder.releaseControl()) }
-    func pauseControl() { perform(forwarder.pause()) }
 
     func performStatusAction() {
         switch status.action {
@@ -142,25 +140,6 @@ final class ReceiverInputController: ObservableObject {
         perform(forwarder.scrolled(dxPoints: Double(event.scrollingDeltaX) * lineScale,
                                    dyPoints: Double(event.scrollingDeltaY) * lineScale,
                                    inside: inside, videoPixelsPerPoint: pixelsPerPoint))
-    }
-
-    func magnify(_ event: NSEvent) {
-        guard let phase = Self.gesturePhase(event.phase) else { return }
-        perform(forwarder.gesture(.magnify, phase: phase, delta: Double(event.magnification)))
-    }
-
-    func rotate(_ event: NSEvent) {
-        guard let phase = Self.gesturePhase(event.phase) else { return }
-        // AppKit reports degrees counterclockwise; the wire carries radians.
-        perform(forwarder.gesture(.rotate, phase: phase, delta: Double(event.rotation) * .pi / 180))
-    }
-
-    private static func gesturePhase(_ phase: NSEvent.Phase) -> NativeAppGesturePhase? {
-        if phase.contains(.began) { return .began }
-        if phase.contains(.changed) { return .changed }
-        if phase.contains(.ended) { return .ended }
-        if phase.contains(.cancelled) { return .cancelled }
-        return nil
     }
 
     private func locate(_ event: NSEvent, geometry: ReceiverVideoGeometry,
@@ -225,7 +204,6 @@ final class ReceiverInputController: ObservableObject {
         case .keyUp(let usage, let modifiers): receiver.sendKeyboardUp(usage: usage, modifiers: modifiers)
         case .modifierDown(let modifier): receiver.sendModifier(modifier, down: true)
         case .modifierUp(let modifier): receiver.sendModifier(modifier, down: false)
-        case .gesture(let kind, let phase, let delta): receiver.sendNativeAppGesture(kind: kind, phase: phase, delta: delta)
         case .cancelAll: receiver.sendCancelActiveInput()
         case .requestControl(let allowed): receiver.requestAllowInput(allowed)
         }

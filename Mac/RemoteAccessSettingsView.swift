@@ -1,4 +1,5 @@
 import AppKit
+import MoonlidRelayClient
 import SwiftUI
 
 /// Release-visible Remote Access settings: lets someone connect to an
@@ -7,8 +8,8 @@ import SwiftUI
 /// needing Developer settings. The saved address is only a routing hint —
 /// pinned mutual TLS (`TrustStore`/`TLSConfigurator`) remains the sole
 /// authority over whether a connection is trusted; nothing here can change
-/// that. Remote QR pairing, relay productization, and QUIC are explicitly
-/// out of scope for this milestone.
+/// that. Connect from Anywhere (a self-hosted relay, `RelayMacService`) is
+/// a separate route shown in its own section; it changes none of this.
 struct RemoteAccessSettingsView: View {
     @ObservedObject var controller: SenderController
 
@@ -35,7 +36,9 @@ struct RemoteAccessSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 RemoteEndpointEditorView(controller: controller)
-                Text("Away from home, nothing can wake a sleeping Mac: keep it awake with Availability. No ports are opened to the internet and nothing goes through a hosted relay; both devices need the same private network, such as Tailscale.")
+                Text(RelayMacService.shared.isConfigured
+                     ? "Away from home, nothing can wake a sleeping Mac: keep it awake with Availability. No ports are opened to the internet. Devices with Connect from Anywhere on can also reach this Mac through your relay (below)."
+                     : "Away from home, nothing can wake a sleeping Mac: keep it awake with Availability. No ports are opened to the internet and nothing goes through a relay; both devices need the same private network, such as Tailscale.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -43,6 +46,10 @@ struct RemoteAccessSettingsView: View {
 
             Section("Automatic") {
                 AutomaticRemoteAccessToggle(role: .sender, peers: .devices)
+            }
+
+            Section("Connect from Anywhere") {
+                ConnectFromAnywhereMacSection()
             }
 
             Section("Tailscale") {
@@ -310,6 +317,51 @@ private struct TailscaleSuggestionsView: View {
             Text("The tailscale command on this Mac isn't signed by Tailscale, so Moonlid doesn't run it.").font(.caption).foregroundStyle(.secondary)
         case nil:
             EmptyView()
+        }
+    }
+}
+
+/// Connect from Anywhere on the Mac: this build's relay, whether this Mac is
+/// reachable there, and the devices allowed to use it (each can be turned off).
+private struct ConnectFromAnywhereMacSection: View {
+    @ObservedObject private var service = RelayMacService.shared
+
+    private func name(for peerID: String) -> String {
+        TrustStore.shared.pinnedPeers().first { $0.peerID == peerID }?.displayName ?? peerID
+    }
+
+    private var presenceText: String {
+        switch service.presence {
+        case .off: return String(localized: "Off: no device has it on")
+        case .connecting: return String(localized: "Connecting to the relay…")
+        case .online: return String(localized: "Reachable through the relay")
+        case .waiting: return String(localized: "Can't reach the relay; retrying")
+        }
+    }
+
+    var body: some View {
+        if let endpoint = service.endpoint {
+            LabeledContent("Relay", value: endpoint.host)
+            LabeledContent("This Mac", value: presenceText)
+            if service.enrolledPeerIDs.isEmpty {
+                Text("Turn it on from a paired iPhone or iPad while it's connected here; this Mac asks you to allow it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(service.enrolledPeerIDs.sorted(), id: \.self) { peerID in
+                    LabeledContent(name(for: peerID)) {
+                        Button("Turn Off") {
+                            service.disable(peerID: peerID, notifyPeer: true, reason: "turned off in Settings")
+                        }
+                    }
+                }
+            }
+            Text("The relay passes encrypted data it can't read and keeps nothing. A device still needs this Mac's approval, control and lock exactly as nearby. This Mac must be awake, online and running Moonlid.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("This build has no relay. Devices reach this Mac on the same network, by cable, or through a private network such as Tailscale.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

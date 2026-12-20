@@ -40,6 +40,11 @@ public struct JitterBuffer: Sendable {
     public private(set) var generation: UInt32?
     public private(set) var targetDelay: TimeInterval
     public private(set) var stats = Stats()
+    /// One-hold Talk: the press whose pre-roll (held while the app started)
+    /// may sit in the buffer, and how much. Bounded; other presses keep the
+    /// normal limit, and it never survives into another generation.
+    private var backlog: (generation: UInt32, seconds: TimeInterval)?
+    public static let maximumBacklog: TimeInterval = 2.0
     private var frames: [UInt32: MicPacket] = [:]
     private var next: UInt32?
     private var playing = false
@@ -130,8 +135,20 @@ public struct JitterBuffer: Sendable {
         return .conceal
     }
 
+    /// Lets `generation`'s pre-roll (`seconds` of audio, bounded) play in full
+    /// instead of being trimmed as stale: the first words are kept, at the
+    /// cost of that much extra latency for this one press.
+    public mutating func allowBacklog(_ seconds: TimeInterval, forGeneration generation: UInt32) {
+        backlog = (generation, min(max(0, seconds), Self.maximumBacklog))
+    }
+
+    private var maxLatency: TimeInterval {
+        guard let backlog, backlog.generation == generation else { return config.maxLatency }
+        return config.maxLatency + backlog.seconds
+    }
+
     private mutating func trimToMaxLatency() {
-        let limit = Int((config.maxLatency / config.frameDuration).rounded())
+        let limit = Int((maxLatency / config.frameDuration).rounded())
         while span > limit, let lowest = frames.keys.min() {
             if let n = next, n < lowest {
                 next = lowest

@@ -29,7 +29,7 @@ private struct ReceiverOverviewPage: View {
     }
 
     /// Compatibility copy from the sender (issue #132) — surfaced inline;
-    /// the Mac app has Sparkle, so there is no blocking gate like on iOS.
+    /// a Mac build is installed by hand, so there is no blocking gate like on iOS.
     private var peerMessage: String? {
         switch receiver.peerSignal {
         case let .updateReceiver(message, _): return message

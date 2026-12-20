@@ -31,10 +31,10 @@ final class ReceiverPanelPresentationTests: XCTestCase {
         XCTAssertFalse(state.isEnabled)
     }
 
-    func testPickerDisabledWhenDisconnectedOrMacTooOld() throws {
+    func testPickerDisabledWhenDisconnectedOrBeforeTheMacsWelcome() throws {
         XCTAssertFalse(try XCTUnwrap(picker(connected: false)).isEnabled)
         XCTAssertFalse(try XCTUnwrap(
-            picker(pv: WireProtocol.displayModeWireVersion - 1)).isEnabled)
+            picker(pv: WireProtocol.assumedWhenAbsent)).isEnabled)
     }
 
     func testExtendDisabledWhileVideoIsOff() throws {
@@ -109,15 +109,7 @@ final class ReceiverPanelPresentationTests: XCTestCase {
             "Performance requests 60 FPS. Limited to 30 FPS at this display size.")
     }
 
-    // MARK: - Mirror unavailable offer reaches a current-version receiver
-
-    func testHeadlessSenderOffersUseExtendToACurrentVersionReceiver() {
-        XCTAssertTrue(MirrorUnavailableOfferPolicy.shouldOffer(
-            hasUsablePhysicalDisplay: false, receiverProtocolVersion: WireProtocol.version))
-        XCTAssertFalse(MirrorUnavailableOfferPolicy.shouldOffer(
-            hasUsablePhysicalDisplay: true, receiverProtocolVersion: WireProtocol.version),
-            "usable physical display: Mirror proceeds, no offer")
-    }
+    // MARK: - Mirror needs a physical display; Extend doesn't
 
     func testExtendIsNeverGatedByPhysicalDisplayAvailability() {
         XCTAssertFalse(MirrorUnavailableOfferPolicy.canEnterMirror(hasUsablePhysicalDisplay: false))

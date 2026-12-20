@@ -82,6 +82,21 @@ final class ReceiverControlStore: ObservableObject {
         userTurnedOffInput = turnedOff
     }
 
+    /// Settings › Input › Turn Off and the stream's Exit Control: one path.
+    /// Narrowing is honored by the Mac at once; its confirmed state then turns
+    /// Allow Input off here, which releases held keys, buttons and touches
+    /// (`onInputResetRequested`, `clearInputStateForPause`). The stream stays.
+    func turnOffControl(_ request: (Bool) -> Void) {
+        noteInputTurnedOffByUser(true)
+        request(false)
+    }
+
+    /// Settings › Input › Request Control and the stream's chip: one path.
+    func requestControl(_ request: (Bool) -> Void) {
+        noteInputTurnedOffByUser(false)
+        request(true)
+    }
+
     /// The roomy decision and the first-run defaults on a roomy window (see
     /// `updateLayoutClass`).
     private var layoutClass: ReceiverLayoutClassState
@@ -92,7 +107,18 @@ final class ReceiverControlStore: ObservableObject {
         supportsPadControls = isPad
         self.isPad = isPad
         layoutClass = ReceiverLayoutClassState(startsRoomy: isPad, supportsPadControls: isPad)
-        preferences = repository.load(initial: .initial(isPad: isPad))
+        preferences = repository.load(initial: Self.initialPreferences(isPad: isPad))
+    }
+
+    /// What this device starts with while nothing is saved.
+    private static func initialPreferences(isPad: Bool) -> ReceiverControlPreferences {
+        var initial = ReceiverControlPreferences.initial(isPad: isPad)
+        #if DEBUG
+        // UI-test seam: tests that drive modifiers, the Function Tray or the full tray start
+        // with Simple Controls off, as a person who turned it off would.
+        if ProcessInfo.processInfo.environment["MEOW_UITEST_ADVANCED_CONTROLS"] == "1" { initial.simpleControls = false }
+        #endif
+        return initial
     }
 
     /// The iPad layout mode actually in effect. Custom needs a layout to show.
@@ -559,7 +585,7 @@ struct ReceiverControlOverlay<Receiver: ReceiverControlSource>: View {
     /// needs the keyboard wire and its own switch.
     private func capabilityAllows(_ item: ControlTrayItem) -> Bool {
         if item.modifier != nil {
-            return receiver.macProtocolVersion >= WireProtocol.receiverControlsWireVersion
+            return receiver.macProtocolVersion >= WireProtocol.minSupportedPeer
         }
         return item != .keyboard || (store.preferences.keyboardButtonEnabled && keyboardAvailable)
     }

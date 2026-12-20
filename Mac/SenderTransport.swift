@@ -33,12 +33,22 @@ enum SenderTransport: Sendable {
     // the target is always the receiver's existing trusted TLS listener
     // (WireCrypto.tlsPort), never the legacy plaintext media port.
     case usb(udid: String?, tls: TLSSessionConfig)
+    // Connect from Anywhere: the same pinned mutual-TLS dial, carried by a
+    // relay stream that exists for one authenticated request from this peer
+    // (`RelayGrantBroker`, `RelayLoopbackBridge`). The relay only moves
+    // ciphertext; `tls` is REQUIRED like every other route.
+    case relay(peerID: String, tls: TLSSessionConfig)
 
     /// The pinned identity this dial must reach. Every route carries one, so
     /// the application hello is verified the same way on USB as on TCP.
     var tls: TLSSessionConfig {
         switch self {
-        case .tcp(_, let tls), .usb(_, let tls): return tls
+        case .tcp(_, let tls), .usb(_, let tls), .relay(_, let tls): return tls
         }
+    }
+
+    var isRelay: Bool {
+        if case .relay = self { return true }
+        return false
     }
 }

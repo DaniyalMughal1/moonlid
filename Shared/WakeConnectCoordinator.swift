@@ -77,18 +77,23 @@ final class WakeConnectCoordinator: ObservableObject {
         return nil
     }
 
+    /// After the intended Mac authenticated: what actually happened.
+    var outcome: WakeTruth.Outcome? {
+        guard attempt.stage == .connected else { return nil }
+        return WakeTruth.outcome(delivered: attempt.wolDelivered, displayWoken: attempt.promoteSucceededGeneration != nil)
+    }
+
+    /// iOS refused every wake packet so far.
+    var wakeUnavailableNote: String? { WakeTruth.unavailableNote(attempt.wakeUnavailable) }
+
     var statusLabel: String {
         switch attempt.stage {
         case .idle, .failed: return ""
-        case .preparing: return String(localized: "Waking…")
-        // No wake packet could be sent (no saved wake details for this Mac):
-        // say what is actually happening (#255).
-        case .waking, .waitingForConnection:
-            return attempt.wolBurstsSent > 0 ? String(localized: "Waking…") : String(localized: "Connecting…")
-        case .authenticating: return String(localized: "Connecting…")
-        case .promoting: return String(localized: "Waking display…")
-        case .waitingForVideo: return String(localized: "Starting video…")
-        case .connected: return String(localized: "Connected")
+        // "Waking…" only once a wake packet really left this device (#255, WakeTruth).
+        default:
+            if attempt.stage == .connected, let outcome { return outcome.text }
+            return WakeTruth.progressLabel(stage: attempt.stage, delivered: attempt.wolDelivered,
+                                           unavailable: attempt.wakeUnavailable)
         }
     }
 
@@ -160,6 +165,10 @@ final class WakeConnectCoordinator: ObservableObject {
         func sendOne() {
             guard attempt.recordWOLSent() else { return }
             let result = WakeOnLAN.send(macAddress: metadata.macAddress, broadcastAddress: broadcast)
+            switch result {
+            case .success: attempt.recordWOLResult(delivered: true)
+            case .failure(let error): attempt.recordWOLResult(delivered: false, refusedBySystem: WakeTruth.refusedBySystem(error))
+            }
             Log.info("wakeConnect: wolSent attempt=\(attempt.wolBurstsSent) result=\(result)")
             if attempt.beginWaitingForConnection() {
                 Log.info("wakeConnect: waitingForConnection")

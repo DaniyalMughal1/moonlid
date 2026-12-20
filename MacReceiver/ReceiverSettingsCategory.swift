@@ -86,7 +86,7 @@ struct ReceiverSettingsSearchIndex {
             case .remoteAccess:
                 keywords = ["remote", "remote access", "tailscale", "magicdns", "endpoint", "private network"]
             case .system:
-                keywords = ["system", "preferences", "settings", "name", "reconnect", "overlay", "updates", "logs", "version"]
+                keywords = ["system", "preferences", "settings", "name", "reconnect", "overlay", "logs", "version"]
             #if DEBUG
             case .developer:
                 keywords = ["developer", "debug", "wake", "diagnostics"]
@@ -154,9 +154,6 @@ struct ReceiverSettingsSearchIndex {
             ReceiverSettingsSearchItem(
                 id: "system.overlay", title: String(localized: "Performance Overlay"), category: .system,
                 keywords: ["performance overlay", "hud", "analytics", "stats", "graphs"], systemImage: "chart.xyaxis.line"),
-            ReceiverSettingsSearchItem(
-                id: "system.updates", title: String(localized: "Software Updates"), category: .system,
-                keywords: ["updates", "sparkle", "check for updates", "software update"], systemImage: "arrow.down.circle"),
             ReceiverSettingsSearchItem(
                 id: "system.logs", title: String(localized: "Connection Log"), category: .system,
                 keywords: ["logs", "log files", "support", "diagnostics", "finder"], systemImage: "doc.text.magnifyingglass"),

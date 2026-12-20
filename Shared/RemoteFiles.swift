@@ -230,6 +230,8 @@ final class RemoteFilesModel: ObservableObject {
     @Published private(set) var access = Access.unknown
     @Published private(set) var roots: [RemoteFileRootItem] = []
     @Published private(set) var location = RemoteFilesLocation.locations
+    /// Drops whose copies on this device are still needed (RemoteFileDrop).
+    var dropBatches: Set<UUID> = []
     @Published private(set) var entries: [RemoteFileEntry] = [] { didSet { updateVisible() } }
     @Published private(set) var loading = false
     /// `notFound`, `permission` or another error code from the Mac, for the current folder.
@@ -396,6 +398,7 @@ final class RemoteFilesModel: ObservableObject {
         stopStreams()
         transfers.disconnected()
         transfers.purgeViewCache()
+        removeDropStaging()
     }
 
     /// Opens the browser. The first time in a session this asks the Mac, which shows its

@@ -98,13 +98,13 @@ enum TrackpadStagePeekWire {
 /// marketing version. See COMPATIBILITY.md.
 ///
 /// Bumped only when the wire changes, not every release, so UI-only releases
-/// never trigger a compatibility event. A peer that advertises no version is
-/// protocol 1 — that's every install in the field that predates the handshake.
+/// never trigger a compatibility event. Every Moonlid build has spoken
+/// protocol 23 or later, so a peer below `minSupportedPeer` (including one
+/// that advertises no version at all) is asked to update instead of getting a
+/// partial session.
 enum WireProtocol {
     /// The protocol version this build speaks.
     static let version = 23
-    /// Apple Trackpad motion in Quartz points, with optional desktop-wide routing.
-    static let trackpadPointsWireVersion = 23
 
     /// The pairing protocol's own version, decoupled from `version` (the
     /// media/streaming wire protocol above). Pairing and media evolve on
@@ -125,180 +125,16 @@ enum WireProtocol {
     /// by design (see `pairingVersion`'s doc comment).
     static let minPairingVersion = 13
 
-    /// Protocol version that introduced Apple Pencil / proximity wire messages.
-    /// Peers below this get pencil input as legacy `touch` events.
-    static let pencilWireVersion = 3
+    /// Oldest peer protocol version this build still supports: 23, the
+    /// version every Moonlid build has spoken since the first one. An older
+    /// peer is told to update (`updateRequired` from the Mac, the "update your
+    /// Mac" signal on a receiver). Features introduced up to this version are
+    /// no longer gated on a peer's `pv`.
+    static let minSupportedPeer = 23
 
-    /// Protocol version that introduced the `keyboard` message family (M4).
-    /// A receiver MUST NOT surface keyboard input UI, and a sender MUST NOT
-    /// expect keyboard messages, when the peer is below this version.
-    static let keyboardWireVersion = 4
-
-    /// Protocol version that introduced the `pointer` message family (M7):
-    /// absolute/relative cursor movement decoupled from button state, click
-    /// counts, and the right mouse button. A receiver MUST NOT send
-    /// `pointer` messages, and MUST fall back to legacy `touch`
-    /// click-drag semantics, when the peer is below this version.
-    static let pointerWireVersion = 5
-
-    /// Protocol version that introduced receiver control-tray preferences and
-    /// explicit synthetic modifier transitions.
-    static let receiverControlsWireVersion = 6
-
-    /// Protocol version that introduced explicit, Mac-authoritative display
-    /// mode state and receiver-originated mode-change requests.
-    static let displayModeWireVersion = 7
-
-    /// Protocol version that introduced Mac-authoritative, receiver-visible
-    /// Allow Input state: the Mac pushes its current allow/deny gate on
-    /// connect and whenever it changes, and a receiver can request a
-    /// change. A receiver MUST NOT send `allowInputRequest`, and MUST NOT
-    /// expect `allowInputState`, when the peer is below this version — the
-    /// Mac's pre-existing local-only Allow Input toggle still enforces
-    /// itself regardless, it just isn't mirrored to an old receiver.
-    static let allowInputWireVersion = 8
-
-    /// Protocol version that introduced a Mac-authoritative video-production
-    /// toggle. Video state carries the retained stream geometry so a receiver
-    /// can keep mapping input while capture and encoding are stopped.
-    static let videoControlWireVersion = 9
-
-    /// Protocol version that introduced continuous app-gesture lifecycle
-    /// messages. The current Mac advertises the wire but reports native
-    /// injection unavailable because public CGEvent/AppKit constructors do
-    /// not expose cross-process magnify/rotate event payloads.
-    static let nativeAppGestureWireVersion = 10
-
-    /// Protocol version that introduced Mac system-audio capture: the
-    /// `audioRequest`/`audioState` control messages and the binary audio
-    /// media frame (section 5A). A receiver MUST NOT send `audioRequest`,
-    /// and a sender MUST NOT emit audio media frames, when the peer is
-    /// below this version — there is no legacy audio fallback, the feature
-    /// simply stays off, exactly like `keyboard` below pv 4.
-    static let audioWireVersion = 12
-
-    /// Protocol version that introduced Mac-authoritative Mirror capture-source
-    /// selection: `mirrorDisplayState` (Mac -> receiver: current Auto/Manual
-    /// selection + display inventory) and `mirrorDisplayRequest` (receiver ->
-    /// Mac: select Auto or a specific stable display UUID). A receiver MUST
-    /// NOT send `mirrorDisplayRequest`, and MUST NOT expect
-    /// `mirrorDisplayState`, when the peer is below this version — the Mac's
-    /// own Settings picker still works regardless, it just isn't mirrored to
-    /// an old receiver.
-    static let mirrorDisplayWireVersion = 13
-
-    /// Protocol version that introduced Mac-authoritative Extend display
-    /// shape: `extendShapeState` (Mac -> receiver: confirmed active
-    /// shape/Full-Display) and `extendShapeRequest` (receiver -> Mac: request
-    /// a shape change). A receiver MUST NOT send `extendShapeRequest`, and
-    /// MUST NOT expect `extendShapeState`, when the peer is below this
-    /// version — the Mac keeps extending at its existing (pre-shape-picker)
-    /// size regardless, exactly the same fallback shape as
-    /// `mirrorDisplayWireVersion`.
-    static let extendShapeWireVersion = 14
-
-    /// Protocol version that introduced receiver-enforced maximum FPS:
-    /// `maxFPSState` (Mac -> receiver: confirmed enforcement + limit, plus
-    /// the encoder-safe ceiling for the current encode size) and
-    /// `maxFPSRequest` (receiver -> Mac: request enforcement on/off + a
-    /// limit). A receiver MUST NOT send `maxFPSRequest`, and MUST NOT
-    /// expect `maxFPSState`, when the peer is below this version — the Mac
-    /// still applies `EncoderCapability`'s encoder-safe ceiling regardless,
-    /// exactly the same fallback shape as `extendShapeWireVersion`.
-    static let maxFPSWireVersion = 15
-
-    /// Protocol version that introduced Mac-authoritative Streaming Priority:
-    /// `streamingPriorityState` (Mac -> receiver: confirmed auto/preferFPS/
-    /// preferLatency selection, shown as Balanced/Smoothness/Latency) and `streamingPriorityRequest` (receiver ->
-    /// Mac: request a different priority). A receiver MUST NOT send
-    /// `streamingPriorityRequest`, and MUST NOT expect
-    /// `streamingPriorityState`, when the peer is below this version — the
-    /// Mac keeps using its own stored/default priority regardless, exactly
-    /// the same fallback shape as `maxFPSWireVersion`.
-    static let streamingPriorityWireVersion = 16
-
-    /// Protocol version that introduced `mirrorUnavailable` (Mac ->
-    /// receiver): sent when Mirror has no usable physical display (a
-    /// headless/clamshell Mac) instead of failing the session immediately —
-    /// the receiver may offer to switch to Extend via the EXISTING
-    /// `displayModeRequest` message; there is no separate "accepted" reply,
-    /// the confirmed mode still arrives back the normal way via
-    /// `displayModeState`. A receiver MUST NOT expect `mirrorUnavailable`
-    /// when the peer is below this version — the Mac falls back to its
-    /// pre-existing clean, immediate Mirror failure instead of waiting on a
-    /// prompt an older receiver cannot show.
-    static let mirrorUnavailableWireVersion = 17
-
-    /// Protocol version that introduced per-DEVICE-SESSION input consent:
-    /// `allowInputState` gained an additive `state` field (`off`/
-    /// `requesting`/`allowed`/`notAllowed`/`requestsDisabled` — see
-    /// `SessionInputWireState`) alongside its pre-existing `allowed` bool,
-    /// which keeps meaning exactly the same thing (effective input on/off)
-    /// for every peer regardless of version. `allowInputRequest` itself is
-    /// unchanged on the wire (`{type, allowed: Bool}`); only the MAC's
-    /// behavior on receiving `allowed: true` changed, from an immediate
-    /// Mac-wide grant to a per-session request that may show an owner
-    /// prompt — this is strictly a NARROWING of what a request achieves, so
-    /// it is safe to apply to every peer unconditionally, not gated on this
-    /// version at all. A pre-18 receiver simply sees `allowInputState.
-    /// allowed` flip to true later (once/if granted) instead of instantly,
-    /// exactly like a slow reply; a pv 18+ receiver can additionally render
-    /// "Requesting Control…"/"Control Declined"/"Control Not Available" from `state`.
-    static let sessionScopedInputConsentWireVersion = 18
-
-    /// Protocol version this build shipped HEVC/H.265 (Main, 8-bit) in, as
-    /// an OPTIONAL second video codec alongside the universal H.264
-    /// baseline. Historical/documentation marker ONLY — unlike most of the
-    /// version constants above, codec capability is deliberately NOT gated
-    /// by comparing a peer's overall `pv` against this constant. It follows
-    /// the additive-FIELD pattern of `maxEncodeWide`/`maxFPS` instead: a
-    /// peer's `hello.codecs` field, if present at all, IS the capability
-    /// signal (understands codec negotiation and `streamCodecState`);
-    /// absence of the field means H.264-only, regardless of `pv`. This
-    /// matters because a peer can advertise a LOWER overall `pv` than its
-    /// build's latest for reasons unrelated to codec support; gating HEVC on
-    /// overall `pv` would make it unreachable for such a peer.
-    /// `minPeer` stays at `1`
-    /// on both sides; a peer that never sends `hello.codecs` keeps receiving
-    /// H.264 exactly as before this feature existed.
-    static let hevcCodecWireVersion = 19
-
-    /// Protocol version that introduced Smart Touch (Experimental):
-    /// `smartTouchProbe` (receiver -> Mac: classify the Accessibility
-    /// element under a normalized point) and `smartTouchProbeResult`
-    /// (Mac -> receiver: `scrollable` for that probe `id`). A receiver MUST
-    /// NOT send `smartTouchProbe` when the peer is below this version —
-    /// Smart Touch then simply stays off and Direct Touch behaves exactly
-    /// as before.
-    static let smartTouchWireVersion = 20
-
-    /// Protocol version that introduced trusted-device session invitations:
-    /// `sessionInvite` / `sessionInviteCancel` (Mac -> receiver) and
-    /// `sessionInviteResponse` (receiver -> Mac). A Mac MUST NOT start capture
-    /// for a pv 21+ receiver until it answers `accepted`; below this version
-    /// no invitation is sent and the receiver applies its policy to the
-    /// legacy sender itself (see `ReceiverSessionAdmission`).
-    static let sessionInvitationWireVersion = 21
-
-    /// Protocol version that introduced the optional QUIC transport (reliable
-    /// Control/Video/Audio streams over pinned mutual-TLS QUIC, PROTOCOL.md
-    /// §2.4). Additive: QUIC use is gated ONLY on the explicit authenticated
-    /// `transports`/`qv` capability in hello/welcome, never on `pv` — a
-    /// peer without it (every pv <= 21 peer) simply stays on TCP.
-    static let quicTransportWireVersion = 22
-
-    /// Oldest receiver `pv` whose `streamingProfileRequest` the Mac honors.
-    /// Pinned at 21 — the value the check effectively required before pv 22
-    /// — rather than tracking `version`, so the additive QUIC bump does not
-    /// silently stop honoring pv 21 receivers' requests.
-    static let streamingProfileRequestWireVersion = 21
-
-    /// Oldest peer protocol version this build still supports. Stays at 1
-    /// (support everything) until a deliberate two-phase breaking change
-    /// raises it — raising this is what turns "peer too old" into a hard gate.
-    static let minSupportedPeer = 1
-
-    /// A peer that advertises no `pv` is defined as protocol 1.
+    /// A peer that advertises no `pv` is defined as protocol 1, below
+    /// `minSupportedPeer`. A receiver also holds this value as the Mac's
+    /// version while disconnected and until the Mac's `welcome` arrives.
     static let assumedWhenAbsent = 1
 }
 
@@ -326,7 +162,10 @@ enum WindowWorkspaceWire {
     /// across them. Without it the receiver never sends one (an older Mac refuses it as `unavailable`).
     static let overviewPaneFeature = "overviewPane"
     static let restoreOffscreenFeature = "restoreOffscreenWindow"
-    static let welcomeFeatureLimit = 20
+    /// How many `welcome.features` a receiver reads (v0.2 receivers read 20: anything
+    /// appended after the first 20 is invisible to them, which is how newer requests
+    /// such as Sleep Mac stay away from older phones).
+    static let welcomeFeatureLimit = 24
     /// `displayModeRequest` / `displayModeState` value for Window mode.
     static let mode = "window"
 }
@@ -617,8 +456,6 @@ enum WindowFrameResult: String, Sendable, CaseIterable {
     case stageStrip
     /// Mission Control is open on the Mac.
     case missionControl
-    /// The Mac is asking for its password to remove the Privacy Shield.
-    case privacyShield
     /// This device doesn't have control of the Mac.
     case control
     /// MeowDisplay needs Accessibility permission on the Mac.
@@ -719,7 +556,7 @@ enum WireMessage {
     static let mirrorDisplayState = "mirrorDisplayState"
     // receiver -> Mac: select Auto (absent/null `selectedUUID`) or a specific
     // stable display UUID as the Mirror capture source. Only ever honored
-    // over the existing authenticated session — see `mirrorDisplayWireVersion`.
+    // over the existing authenticated session.
     static let mirrorDisplayRequest = "mirrorDisplayRequest"
     static let streamingProfileRequest = "streamingProfileRequest"
     static let streamingProfileState = "streamingProfileState"
@@ -732,8 +569,7 @@ enum WireMessage {
     static let extendShapeState = "extendShapeState"
     // receiver -> Mac: request receiver-enforced max-FPS enforcement on/off
     // + a limit (`enabled`, `maxFPS`) — see `ReceiverMaxFPSPreference`. Only
-    // ever honored over the existing authenticated session — see
-    // `maxFPSWireVersion`.
+    // ever honored over the existing authenticated session.
     static let maxFPSRequest = "maxFPSRequest"
     // Mac -> receiver: confirmed max-FPS enforcement state, plus diagnostic
     // ceilings (`encoderSafeFPS`, `effectiveFPS`) so a receiver can show
@@ -744,7 +580,7 @@ enum WireMessage {
     static let maxFPSState = "maxFPSState"
     // receiver -> Mac: request a Streaming Priority change (`priority`) —
     // see `StreamingPriority`. Only ever honored over the existing
-    // authenticated session — see `streamingPriorityWireVersion`.
+    // authenticated session.
     static let streamingPriorityRequest = "streamingPriorityRequest"
     // Mac -> receiver: confirmed active Streaming Priority. Re-sent on every
     // hello (same pattern as `streamingProfileState`) so the receiver never
@@ -754,21 +590,21 @@ enum WireMessage {
     // offer the receiver a chance to switch to Extend via the EXISTING
     // `displayModeRequest` message rather than failing the session
     // immediately. `reason` is diagnostic only (currently always
-    // "noUsablePhysicalDisplay"). See `mirrorUnavailableWireVersion`.
+    // "noUsablePhysicalDisplay").
     static let mirrorUnavailable = "mirrorUnavailable"
     // Mac -> receiver: the confirmed codec ("h264" or "hevc") the in-flight
     // (or about-to-start) video stream actually uses — see
-    // `WireProtocol.hevcCodecWireVersion`. Re-sent on every successful
+    // `PhoneInfo.codecs`. Re-sent on every successful
     // capture start and on every codec change (same pattern as
     // `extendShapeState`/`maxFPSState`) so a receiver never infers codec
     // from stream bytes. Sent to any receiver whose `hello` included a
     // `codecs` field at all (that field's presence, not overall `pv`, is
-    // the capability signal — see `hevcCodecWireVersion`'s doc comment); a
+    // the capability signal — see `PhoneInfo.codecs`' doc comment); a
     // receiver that never sent `codecs` never receives this and correctly
     // assumes H.264, the only codec it can ever be sent.
     static let streamCodecState = "streamCodecState"
     // receiver -> Mac: Smart Touch (Experimental) probe — `id`, normalized
-    // `x`/`y`. See `smartTouchWireVersion`.
+    // `x`/`y`.
     static let smartTouchProbe = "smartTouchProbe"
     // Mac -> receiver: `id` echoed back plus `scrollable` and (additive)
     // `windowDrag` — a title bar / empty toolbar hit. Any failure (no
@@ -812,61 +648,10 @@ enum WireCrypto {
     static let fingerprintHKDFInfo = Data("fingerprint".utf8)
 }
 
-enum NativeAppGestureKind: String, Codable, CaseIterable, Hashable {
-    case magnify
-    case rotate
-}
-
-enum NativeAppGesturePhase: String, Codable, CaseIterable {
-    case began
-    case changed
-    case ended
-    case cancelled
-}
-
-struct NativeAppGestureUpdate: Equatable {
-    let kind: NativeAppGestureKind
-    let phase: NativeAppGesturePhase
-    let delta: Double
-
-    init?(message: [String: Any]) {
-        guard message["type"] as? String == WireMessage.nativeAppGesture,
-              let rawKind = message["kind"] as? String,
-              let kind = NativeAppGestureKind(rawValue: rawKind),
-              let rawPhase = message["phase"] as? String,
-              let phase = NativeAppGesturePhase(rawValue: rawPhase),
-              let number = message["delta"] as? NSNumber,
-              number.doubleValue.isFinite else { return nil }
-        self.kind = kind
-        self.phase = phase
-        delta = number.doubleValue
-    }
-}
-
-/// Pure lifecycle validation shared by the Mac handler and hostless tests.
-/// Changed/end packets without a matching begin are safely ignored.
-struct NativeAppGestureSessionState: Equatable {
-    private(set) var active: Set<NativeAppGestureKind> = []
-
-    mutating func accept(_ update: NativeAppGestureUpdate) -> Bool {
-        switch update.phase {
-        case .began:
-            return active.insert(update.kind).inserted
-        case .changed:
-            return active.contains(update.kind)
-        case .ended, .cancelled:
-            return active.remove(update.kind) != nil
-        }
-    }
-
-    mutating func cancelAll() { active.removeAll() }
-}
-
-/// Wire values for `allowInputState`'s additive `state` field (pv 18+) — see
-/// `WireProtocol.sessionScopedInputConsentWireVersion`. A pre-18 receiver
-/// never reads this field and only ever sees the unchanged `allowed` bool,
-/// which stays a correct summary of every one of these: only `.allowed` is
-/// ever sent with `allowed: true`, every other case sends `allowed: false`.
+/// Wire values for `allowInputState`'s `state` field, sent alongside its
+/// `allowed` bool, which stays a correct summary of every one of these: only
+/// `.allowed` is ever sent with `allowed: true`, every other case sends
+/// `allowed: false`.
 enum SessionInputWireState: String, Equatable, Sendable {
     /// No session grant, no pending request.
     case off
@@ -1112,8 +897,7 @@ struct MaxFPSStateUpdate: Equatable {
 /// Mac -> receiver `streamCodecState` (HEVC milestone): the confirmed codec
 /// of the in-flight/about-to-start video stream, plus a diagnostic `reason`
 /// (a `CodecSelectionPolicy.Reason.rawValue`) so a receiver's diagnostics can
-/// show WHY without re-deriving the policy itself. See
-/// `WireProtocol.hevcCodecWireVersion`.
+/// show WHY without re-deriving the policy itself. See `PhoneInfo.codecs`.
 struct StreamCodecStateUpdate: Equatable {
     let codec: StreamCodec
     let reason: String

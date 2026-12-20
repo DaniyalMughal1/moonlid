@@ -6,8 +6,10 @@ To report privately: open the [Moonlid GitHub repository](https://github.com/Dan
 
 Moonlid keeps MeowDisplay v2.2.0's pairing, trust and transport model; the
 agent, voice and availability features sit on top of it and follow the same
-consent rules. Moonlid 0.2 changes only local discovery, described in
-[Local network discovery](#local-network-discovery). The rest of this
+consent rules. Moonlid changes local discovery, described in
+[Local network discovery](#local-network-discovery), and adds two optional
+pieces described in [Moonlid's optional relay and agent
+alerts](#moonlids-optional-relay-and-agent-alerts). The rest of this
 document is MeowDisplay's description of that model, so it uses
 MeowDisplay's name.
 
@@ -61,7 +63,7 @@ presented a session.
 
 ## Local network discovery
 
-Moonlid 0.2 never announces a device name, computer name or install ID on
+Moonlid never announces a device name, computer name or install ID on
 the local network. Each app advertises a random "Moonlid XXXX" name; paired
 devices find each other through short tokens derived from both pinned keys,
 which change every 10 minutes and mean nothing to anyone else (see
@@ -75,6 +77,25 @@ their device name and ID, so update both devices.
 Discovery decides nothing about trust: a name, address, advertised token or
 shared network is never treated as identity. Sessions still require the
 pinned mutual TLS below.
+
+## Moonlid's optional relay and agent alerts
+
+- **Connect from Anywhere** works only in a build given a relay address, for
+  an iPhone you turn it on for, after someone at the Mac approves it. The
+  relay is one you run ([Relay/README.md](../Relay/README.md)); it forwards
+  the same pinned, end-to-end encrypted session the devices use nearby and
+  can't read it. Each pair proves itself to the relay with keys made only for
+  the relay. The Mac only connects back out, and approval, Allow Input, App
+  Lock and the Mac's lock apply exactly as on Wi-Fi. Turning it off, Forget
+  or Block revokes the pair at the relay.
+- **Agent alerts** add a Unix socket in a folder only the Mac user can open
+  (0700, socket 0600), a per-launch secret beside it, and a check that each
+  connection comes from the same user. The hook helper sends one short line
+  of IDs and an event name, then exits 0 whatever happens, so it never
+  changes, delays or blocks the agent. Hooks are added only after the owner
+  previews them, and removed by the same screen. Alerts go only to the
+  enrolled iPhone, over its pinned connection; optional push carries no
+  session details.
 
 ## Identity pinning (not certificate-authority trust)
 
@@ -249,7 +270,11 @@ on in the device's own Settings ▸ Clipboard. Details: PROTOCOL.md 6.15.
   Remote Access, your traffic does traverse whatever private network you've
   chosen (e.g. Tailscale's infrastructure, per Tailscale's own security
   model) — that's a property of the network you picked, not of MeowDisplay.
-- **Update checks (Mac apps only)**: Sparkle fetches
+  Moonlid's optional relay ([above](#moonlids-optional-relay-and-agent-alerts))
+  is one you run, and it only forwards the same encrypted session.
+- **Update checks**: Moonlid's apps make no update-check request; you update
+  from source with `git pull` and `scripts/install.sh`. MeowDisplay's own
+  Mac apps behave as follows. Sparkle fetches
   `https://meowdisplay.app/appcast.xml` (the Receiver fetches
   `appcast-receiver.xml`). That URL redirects to the feed on the project's
   GitHub Releases page. Checks happen only after the user allows automatic
@@ -258,55 +283,6 @@ on in the device's own Settings ▸ Clipboard. Details: PROTOCOL.md 6.15.
   carry a valid signature from MeowDisplay's EdDSA key, and macOS code
   signing still applies to the updated app. The iOS app makes no
   update-check request.
-
-## Privacy Shield
-
-While a device is connected, the Mac can cover its own screens in black so
-people near it don't see the session. It's on by default for remote
-connections (Tailscale and other routed addresses) and off by default for
-local ones (Wi-Fi, peer-to-peer, USB, hotspot); the owner sets each in
-Settings ▸ System. Each connected device is told whether it's on.
-
-- The cover is left out of MeowDisplay's own captures, so the device's
-  picture and control are unchanged. MeowDisplay's virtual displays aren't
-  covered (nobody can look at them).
-- It covers every physical display, including ones attached while it's up,
-  at the highest window level apps may use. Some system UI (the login
-  window, some alerts) can appear above it, and macOS gives no guarantee
-  beyond that.
-- Clicks and keys pass through it, so someone at the Mac can still type or
-  click without seeing. It's a viewing shield, not an input lock.
-- Removing the cover needs a click from the Mac's own mouse or trackpad
-  (clicks injected for a device are ignored) and the owner's confirmation,
-  asked by macOS: Touch ID or the login password (macOS may also accept an
-  unlocked, paired Apple Watch). MeowDisplay never sees the password. While
-  macOS asks, nothing a device sends changes the Mac: MeowDisplay handles
-  only liveness and connection messages and drops everything else (input,
-  window actions and resizing, menus, app launches, Lock Mac, files, clipboard, window
-  lists and thumbnails), and only lets go of keys or buttons a device was
-  holding. Devices keep the last picture from before the prompt (no new
-  frame is sent until it closes), so they don't see it.
-  The cover stays above every app window meanwhile; if the prompt can't be
-  seen above it, the Mac stays covered (it fails closed). It covers again
-  after the chosen time (5 minutes by default) without physical input at the
-  Mac; remote and synthetic input don't count. Only timestamps are kept,
-  never what was typed.
-- Devices never see the cover: its windows (and the Mac-side notice) exist
-  and are left out of MeowDisplay's captures before they appear. If a
-  capture doesn't confirm within 3 seconds, the Mac is covered anyway and
-  that's logged.
-- A device that connects after a reveal brings the cover back, so what each
-  device is told on connecting is true.
-- Turning either setting off asks for confirmation, and for Touch ID or the
-  login password (at the Mac) while the cover is up. A setting changed
-  outside MeowDisplay's Settings (for example with `defaults write`) can
-  turn the shield on but doesn't remove a cover that is up.
-- **What it doesn't survive.** The cover is drawn by the MeowDisplay app
-  itself. A normal Quit, `kill` or `killall` locks this Mac's screen
-  before MeowDisplay exits; a force quit (SIGKILL) or a crash removes the
-  cover at once with no lock. A separate process that would keep the Mac
-  covered in that case is a prototype under assessment, not shipped. The
-  Privacy Shield is a viewing shield for people near the Mac, not a lock.
 
 ## When the Mac is locked
 
@@ -340,8 +316,7 @@ reaches it. Unknown counts as locked, never as unlocked.
   stores or logs the Mac's login password, and doesn't imitate the macOS login screen. A trusted
   device can operate macOS's own lock screen (below); macOS does the authenticating.
 - **Limits.** The state comes from public macOS signals and the session dictionary. If macOS
-  reports the session unlocked while showing something else, MeowDisplay follows macOS. The
-  Privacy Shield above is a separate viewing shield for people near the Mac.
+  reports the session unlocked while showing something else, MeowDisplay follows macOS.
 
 ## Lock screen control
 

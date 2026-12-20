@@ -149,6 +149,11 @@ final class ReceiverVideoPresenter: @unchecked Sendable {
         /// now broken until the next IDR, so the host asks the Mac for a
         /// keyframe. Fired at most once per presentation generation.
         var compressedFrameDiscardedBeforeDecode: @Sendable () -> Void = {}
+        /// A sample buffer reached `displayLayer.enqueue` on the direct-display
+        /// path, in every build (unlike `debugFramePresented`): the picture
+        /// the recovery timing waits for. The Metal path reports its frames
+        /// through `decodedFrameReady` instead.
+        var framePresented: @Sendable () -> Void = {}
     }
 
     /// Same object `StreamReceiver.displayLayer` holds — injected once at
@@ -343,6 +348,7 @@ final class ReceiverVideoPresenter: @unchecked Sendable {
             displayLayer.flush()
         }
         displayLayer.enqueue(sample)
+        outputEffects.framePresented()
         // Enqueued for presentation: the layer, not this app, decides when it is on screen.
         if let diagnostics, diagnostics.isEnabled {
             diagnostics.recordPresentationEnqueue(at: StreamDiagnosticsClock.nowMs())

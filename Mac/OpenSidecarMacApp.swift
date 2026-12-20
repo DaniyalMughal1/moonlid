@@ -1,11 +1,12 @@
 import SwiftUI
 import Network
 import Combine
-import Sparkle
 import Security
 import CryptoKit
 import SystemConfiguration
 import SkydiveCore
+import MoonlidRelayClient
+import MoonlidRelayProtocol
 
 // `AppPresentation` lives in its own file (Mac/AppPresentation.swift) — a
 // pure, dependency-free policy type, same shape as `ReconnectPolicy`/
@@ -40,50 +41,18 @@ struct OpenSidecarMacApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    // Sparkle's standard updater. `startingUpdater: true` boots the updater
-    // immediately so scheduled background checks (SUEnableAutomaticChecks)
-    // run; the menu item drives manual "Check for Updates…". Held for the
-    // app's lifetime here so every window (menu bar + control window) shares
-    // one updater instance.
-    let updater: SPUStandardUpdaterController
+    // Moonlid has no updater: a personal fork never updates itself from upstream's feed
+    // (an upstream build would replace it). New builds are installed by hand.
 
     override init() {
-        // Settle the presentation before Sparkle starts: on a first launch Sparkle writes the
-        // flag `AppPresentationStore` reads as "MeowDisplay ran on this Mac before".
+        // Before this launch is recorded anywhere, so a Mac that ran MeowDisplay before is told apart.
         _ = AppPresentationStore.resolve()
-        // Also before Sparkle: an update, not a fresh install, brings What's New.
+        // An update, not a fresh install, brings What's New.
         MacWhatsNew.evaluateAtLaunch()
-        // Skydive Remote: a personal fork never updates itself from upstream's feed (an upstream
-        // build would replace it). The updater stays unstarted, so Check for Updates is disabled.
-        updater = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
         super.init()
     }
 
-    /// `kill`/`killall` (SIGTERM) while the Privacy Shield covers the screens locks this Mac's
-    /// screen before exiting, like a normal Quit. SIGKILL and a crash can't be caught: then the
-    /// cover disappears with the app (SECURITY.md says so).
-    private var terminationSignal: DispatchSourceSignal?
-
-    private func lockOnTerminationSignal() {
-        signal(SIGTERM, SIG_IGN)
-        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        source.setEventHandler {
-            MainActor.assumeIsolated {
-                guard PrivacyShield.shared.isCovering else { exit(0) }
-                Log.info("privacy shield: SIGTERM while covering; locking this Mac's screen first")
-                MacScreenLock.lock(timeout: 2) { _ in exit(0) }
-            }
-        }
-        source.resume()
-        terminationSignal = source
-    }
-
     func applicationDidFinishLaunching(_ notification: Notification) {
-        lockOnTerminationSignal()
-        // Hand the updater to the settings window, which is built outside
-        // the SwiftUI App scene (NSHostingView), so it can offer the same
-        // button.
-        MacSettingsWindow.updater = updater
         let controller = SenderController.shared
         let presentation = controller.presentation
         NSApp.setActivationPolicy(presentation.showsDockIcon ? .regular : .accessory)
@@ -118,20 +87,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Quitting while this Mac is a display: tell the sending Mac we're
     // closing (it ends the session instead of redialing a dead peer) before
     // the process goes — the standalone receiver's quit path, unchanged.
-    //
-    // Quitting while the Privacy Shield covers the screens locks this Mac's screen first, so
-    // quitting never uncovers it (not when macOS is logging out, restarting or shutting down).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let event = NSAppleEventManager.shared().currentAppleEvent
         let reason = event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))?.enumCodeValue
         let senderPID = event?.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value
         let sender = senderPID.flatMap { NSRunningApplication(processIdentifier: pid_t($0))?.bundleIdentifier }
-        let systemEnding = PrivacyShieldPolicy.isSystemEnding(quitReason: reason, senderBundleID: sender)
+        let systemEnding = QuitReason.isSystemEnding(quitReason: reason, senderBundleID: sender)
         if systemEnding {
             SenderController.shared.discardDeferredClosedLidQuit()
         } else if SenderController.shared.deferClosedLidQuitIfPending({
-            if Self.finishQuit(systemEnding: false) == .terminateNow {
-                NSApp.reply(toApplicationShouldTerminate: true)
+            switch Self.finishQuit(systemEnding: false) {
+            case .terminateNow: NSApp.reply(toApplicationShouldTerminate: true)
+            case .terminateCancel: NSApp.reply(toApplicationShouldTerminate: false)
+            default: break
             }
         }) {
             return .terminateLater
@@ -140,30 +108,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func finishQuit(systemEnding: Bool) -> NSApplication.TerminateReply {
-        // Never block a logout/restart/shutdown with a prompt, and never show
-        // one under the Privacy Shield (nobody could see it, and it would hold
-        // up the lock below). The setting and MEOW's record survive; the next
-        // launch shows the state.
-        if !systemEnding && !PrivacyShield.shared.isCovering {
+        // Never block a logout/restart/shutdown with a prompt. The setting and
+        // MEOW's record survive; the next launch shows the state.
+        if !systemEnding {
+            // Skydive possibly still listening with the input held: the owner decides (logout and shutdown never wait).
+            guard SenderController.shared.skydive.confirmQuitWithSkydiveHold() else { return .terminateCancel }
             SenderController.shared.offerClosedLidRestoreBeforeQuit()
         }
-        let lockFirst = PrivacyShield.shared.isCovering && !systemEnding
-        let stopReceiver = ReceiverController.shared.active
-        guard lockFirst || stopReceiver else { return .terminateNow }
-        if lockFirst {
-            Log.info("privacy shield: quitting while covering; locking this Mac's screen first")
-            MacScreenLock.lock(timeout: 2) { _ in MainActor.assumeIsolated { Self.continueQuit(stopReceiver: stopReceiver) } }
-        } else {
-            Self.continueQuit(stopReceiver: stopReceiver)
-        }
-        return .terminateLater
-    }
-
-    private static func continueQuit(stopReceiver: Bool) {
-        guard stopReceiver else { NSApp.reply(toApplicationShouldTerminate: true); return }
+        guard ReceiverController.shared.active else { return .terminateNow }
         ReceiverController.shared.stop {
             DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: true) }
         }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -188,17 +144,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 enum MacSettingsWindow {
     private static var window: NSWindow?
-    // Set once at launch by AppDelegate so the settings window can share the
-    // app's single Sparkle updater.
-    static var updater: SPUStandardUpdaterController?
 
     /// `offeringWhatsNew`: false when something else needs the person's attention (a pairing).
     static func show(offeringWhatsNew: Bool = true) {
         if window == nil {
-            let splitVC = MacSettingsSplitViewController(
-                controller: SenderController.shared,
-                updater: updater
-            )
+            let splitVC = MacSettingsSplitViewController(controller: SenderController.shared)
             let w = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 840, height: 600),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -227,6 +177,11 @@ enum ConnectionTarget: Hashable {
     /// `.remote`'s sessionID/logicalID/route so it can never coexist with
     /// (or duplicate) a `.remote` session for the same peer.
     case remoteCallback(peerID: String, host: String, port: UInt16)
+    /// Connect from Anywhere: through the relay, after this peer's own
+    /// authenticated request (`SenderController.handleRelayConnectRequest`).
+    /// Its own sessionID, but the same logicalID as every other route, so it
+    /// can never coexist with another session for the same peer.
+    case relay(peerID: String)
 
     /// Stable identity for sessions and persistence — survives Bonjour
     /// re-discovery (fresh NWBrowser.Result) and USB replugs (new DeviceID).
@@ -238,6 +193,7 @@ enum ConnectionTarget: Hashable {
             return "wifi:unknown"
         case .remote(let peerID): return "remote:\(peerID)"
         case .remoteCallback(let peerID, _, _): return "remote:\(peerID)"
+        case .relay(let peerID): return "relay:\(peerID)"
         }
     }
 }
@@ -310,6 +266,8 @@ final class DeviceSession: ObservableObject, Identifiable {
     // and its service row.
     var wifiServiceName: String?
     var usbPairingAttempted = false
+    /// Riding the Connect from Anywhere relay (ranks below every other route).
+    var onRelay = false
 
     // The actual established route, reported from NWConnection.currentPath.
     // Nil while dialing so the UI never presents a requested target as the
@@ -498,7 +456,7 @@ final class SenderController: ObservableObject {
     /// availability on at launch except a same-boot resume of a session that was
     /// running (see `AvailabilityController.recoverAtLaunch`).
     private let keepAvailableAssertion = KeepMacAvailableAssertion()
-    lazy var skydive = SkydiveHost(hold: UpstreamAvailabilityHold(keepAvailableAssertion))
+    lazy var skydive = SkydiveHost(hold: UpstreamAvailabilityHold(keepAvailableAssertion), displayHold: DisplayAwakeHold())
     private var syncingKeepAvailable = false
     @Published var keepMacAvailableRequested = false {
         didSet {
@@ -579,6 +537,10 @@ final class SenderController: ObservableObject {
             return EffectiveInputAuthorization.allowed(masterEnabled: self.allowInput, sessionGranted: session.sender.hasSessionInputGrant)
         }
         skydive.start()
+        // Agent alerts: their own service from launch (opt-in in Settings). A
+        // phone's Skydive link only carries its messages.
+        skydive.alertLink = AgentAlertService.shared
+        AgentAlertService.shared.start()
     }
 
     // MARK: - Closed-Lid Availability (global SleepDisabled; see CLOSED_LID.md)
@@ -686,8 +648,7 @@ final class SenderController: ObservableObject {
     /// setting outlives the app. Restoring asks for the administrator
     /// password; declining leaves the setting (and the record) as they are.
     /// Synchronous on purpose: the person chose to quit and is answering.
-    /// Skipped (by the caller) for logout/restart/shutdown and while the
-    /// Privacy Shield covers the screen, where nobody could see the alert.
+    /// Skipped (by the caller) for logout/restart/shutdown.
     func offerClosedLidRestoreBeforeQuit() {
         // No record, nothing to offer: don't even run pmset on quit.
         guard closedLidModel.ownsSetting, !closedLidActionPending else { return }
@@ -843,15 +804,6 @@ final class SenderController: ObservableObject {
         didSet {
             macLockMonitor?.setPolling(!sessions.isEmpty)
             ClipboardHub.shared.retain(sessionIDs: Set(sessions.map(\.id)))
-            PrivacyShield.shared.retain(sessionIDs: Set(sessions.map(\.id)))
-            PrivacyShield.releaseRemoteInput = { [weak self] in
-                for s in self?.sessions ?? [] { s.sender.releaseHeldInput() }
-            }
-            PrivacyShield.shared.onWindowsChanged = { [weak self] done in
-                let group = DispatchGroup()
-                for s in self?.sessions ?? [] { group.enter(); s.sender.privacyShieldChanged { group.leave() } }
-                group.notify(queue: .main, execute: done)
-            }
         }
     }
     private var suppressModeRestart = false
@@ -1366,6 +1318,8 @@ final class SenderController: ObservableObject {
     /// Last time an accepted knock from each peer triggered a dial-back —
     /// `RemoteConnectRequestPolicy`'s rate-limit input.
     private var remoteConnectRequestAccepted: [String: Date] = [:]
+    /// Connect from Anywhere: when a session on the relay may return to a local route, per peer.
+    private var relayLocalReturn: [String: RelayLocalReturnPolicy] = [:]
     private var usbWatcher: UsbmuxDeviceWatcher?
     private var activePairingPeerIDs: Set<String> = []
     // Forwards each live session's own @Published changes (status, route,
@@ -1503,6 +1457,7 @@ final class SenderController: ObservableObject {
             MainActor.assumeIsolated { self?.trustOrEpochChanged() }
         }
         startRemoteConnectRequestListener()
+        startRelayService()
         usbWatcher = UsbmuxDeviceWatcher { [weak self] devices in
             guard let self else { return }
             let detached = Set(self.usbDevices.map(\.udid)).subtracting(devices.map(\.udid))
@@ -1614,6 +1569,13 @@ final class SenderController: ObservableObject {
         let ownReceiverIDs = Set([SameAppPeerFilter.receiverRoleInstallID()].compactMap { $0 })
         let visible = SameAppPeerFilter.excludingSameApp(browsedReceivers, ownIDs: ownReceiverIDs, txtID: txtID(of:))
         let paired = visible.filter { txtID(of: $0).map { TrustStore.shared.hasPin(peerID: $0) } ?? false }
+        // A paired device that wasn't visible a moment ago is fresh evidence
+        // it can be reached: lift an "unreachable" hold from a timed-out attempt.
+        let before = Set(discovered.compactMap { txtID(of: $0) })
+        for result in paired {
+            guard let peerID = txtID(of: result), !before.contains(peerID) else { continue }
+            autoConnectPolicy.noteFreshAppearance(identifiers(for: .wifi(result)).union(["install:\(peerID)"]))
+        }
         if paired != discovered { discovered = paired }
         connectJustPairedIfVisible()
         // Counts only: what this Mac can see, and how much of it is paired.
@@ -1713,6 +1675,8 @@ final class SenderController: ObservableObject {
     }
 
     private func macLockChanged(_ state: MacScreenPrivacy) {
+        // Talk and Dictate follow the same answer as the screen and input.
+        skydive.macPrivacyChanged(state)
         for session in sessions {
             session.sender.macPrivacyChanged(state)
             // A Request Control prompt nobody can answer behind the lock screen is retired (no
@@ -2295,6 +2259,74 @@ final class SenderController: ObservableObject {
         Log.info("routeDebug: remote connect-request peer=\(peerID) has no usable route")
     }
 
+    // MARK: - Connect from Anywhere
+
+    private func startRelayService() {
+        let service = RelayMacService.shared
+        service.onConnectRequest = { [weak self] peerID, intent, grant in
+            self?.handleRelayConnectRequest(peerID: peerID, intent: intent, grant: grant)
+        }
+        service.sendToPeer = { [weak self] peerID, message in
+            guard let self else { return }
+            for session in self.sessions where !session.failed && session.deviceID == peerID {
+                session.sender.sendRelayEnroll(message)
+            }
+        }
+    }
+
+    /// The device sealed this request with its own enrolled key and the
+    /// relay opened a one-time stream for it (`RelayMacService` checked the
+    /// seal, the replay window and the exact current pin). It only asks for a
+    /// dial: approval, admission and input grants happen exactly as on any
+    /// other route.
+    ///
+    /// A device asking through the relay has no working session from its
+    /// side, so a session this Mac still holds for it (a LAN connection that
+    /// hasn't noticed it's dead) moves to the relay at once rather than
+    /// absorbing the request.
+    private func handleRelayConnectRequest(peerID: String, intent: SessionInvitationIntent, grant: RelayGrant) {
+        let suppressed = !autoConnectPolicy.suppressedIdentifiers.isDisjoint(with: ["install:\(peerID)"])
+        let decision = RelayConnectRequestPolicy.decide(
+            intent: intent == .manual ? .manual : .automatic,
+            autoReconnectEnabled: autoReconnectEnabled, suppressed: suppressed,
+            blocked: IncomingSessionPolicyStore.policy(peerID: peerID, role: .sender) == .blocked,
+            pinMatches: RelayMacService.shared.isEnrolled(peerID: peerID))
+        guard decision == .dial else {
+            if case .ignore(let reason) = decision {
+                Log.info("relay: request from \(peerID) ignored (\(reason))")
+            }
+            return
+        }
+        guard roleState.senderMayConnect else {
+            Log.info("relay: request from \(peerID) ignored (this Mac is being used as a display)")
+            return
+        }
+        // A relay dial already waiting for this device (its reconnect) takes it.
+        if RelayGrantBroker.shared.offer(grant, peerID: peerID) {
+            Log.info("relay: request from \(peerID) handed to its waiting dial")
+            return
+        }
+        let target = ConnectionTarget.relay(peerID: peerID)
+        if let owner = owningSession(for: target) {
+            owner.sender.admittedAgo { [weak self] ago in
+                guard let self, self.owningSession(for: target) === owner else { return }
+                guard RelaySessionYield.movesToRelay(ownerAdmittedAgo: ago) else {
+                    // Connected moments ago on another route: that one won.
+                    Log.info("relay: request from \(peerID) ignored (\(owner.id) connected \(Int((ago ?? 0) * 1000)) ms ago)")
+                    RelayGrantBroker.shared.discard(peerID: peerID)
+                    return
+                }
+                guard let transport = self.buildTransport(for: target) else { return }
+                Log.info("relay: \(owner.id) moves to the relay for \(peerID) (the device has no working route)")
+                self.migrateSession(owner, to: target, transport: transport)
+            }
+            return
+        }
+        guard let needsApproval = incomingRequestNeedsApproval(peerID: peerID, intent: intent) else { return }
+        _ = connect(to: target, userInitiated: intent == .manual, initiator: .receiver,
+                    needsSenderApproval: needsApproval)
+    }
+
     private func startReceiverPairingBrowsing() {
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
@@ -2338,8 +2370,6 @@ final class SenderController: ObservableObject {
         if let id = txt["id"], !id.isEmpty { return id }
         return deviceDirectory.peerID(tokensValue: txt[PrivateDiscovery.tokensKey])
     }
-
-    func txtIDForUI(_ result: NWBrowser.Result) -> String? { txtID(of: result) }
 
     func isPaired(_ result: NWBrowser.Result) -> Bool {
         txtID(of: result).map { TrustStore.shared.hasPin(peerID: $0) } ?? false
@@ -2611,6 +2641,8 @@ final class SenderController: ObservableObject {
 
     func forgetPairing(peerID: String) {
         Log.info("trustDebug: forgetPairingCalled peerID=\(peerID)")
+        // Before the pin goes: the relay drops the pair and any live stream.
+        RelayMacService.shared.disable(peerID: peerID, notifyPeer: false, reason: "forgotten")
         Log.info("trustDebug: trustBefore=\(TrustStore.shared.hasPin(peerID: peerID))")
         Log.info("trustDebug: remoteEndpointBefore=\(RemoteEndpointStore.endpoint(forPeerID: peerID, role: .sender) != nil)")
         Log.info("trustDebug: wakeMetadataBefore=\(WakeMetadataStore.metadata(forPeerID: peerID, role: .sender) != nil)")
@@ -2640,6 +2672,9 @@ final class SenderController: ObservableObject {
         DeviceDisplayModeStore.remove(peerID: peerID)
         // So does its voice grant (live speech into Skydive).
         skydive.removeMicConsent(deviceID: peerID)
+        skydive.removeBorrowInput(deviceID: peerID)
+        // And its agent alerts: nothing more is sent or pushed to it.
+        AgentAlertService.shared.revoke(deviceID: peerID)
         sessionApprovalPrompt.cancelAll(peerID: peerID)
         // Forget must take effect immediately for a still-open listener
         // socket, not just for the next connection this process happens to
@@ -2783,7 +2818,7 @@ final class SenderController: ObservableObject {
             if let installID = installIDByUDID[udid] { return "install:\(installID)" }
         case .wifi(let result):
             if let installID = txtID(of: result) { return "install:\(installID)" }
-        case .remote(let peerID), .remoteCallback(let peerID, _, _):
+        case .remote(let peerID), .remoteCallback(let peerID, _, _), .relay(let peerID):
             return "install:\(peerID)"
         default:
             break
@@ -2853,7 +2888,7 @@ final class SenderController: ObservableObject {
     private func preConnectRoute(for target: ConnectionTarget) -> ConnectionRoute {
         switch target {
         case .usb: return .usb
-        case .remote, .remoteCallback: return .remote
+        case .remote, .remoteCallback, .relay: return .remote
         case .wifi(let result):
             let names = result.interfaces.map(\.name)
             return ConnectionRoute.classify(isUSB: false, interfaceNames: names,
@@ -2867,6 +2902,13 @@ final class SenderController: ObservableObject {
     /// result — re-check right at the dial, since a candidate may have been
     /// built before the override changed.
     private func routeAdmission(for target: ConnectionTarget) -> Bool {
+        if RelayConfiguration.relayOnlyForTesting {
+            guard case .relay = target else {
+                Log.info("routeDebug: BLOCKED \(target.sessionID) reason=MOONLID_RELAY_ONLY")
+                return false
+            }
+            return true
+        }
         let route = preConnectRoute(for: target)
         let allowed = RouteOverrides.shared.isAllowed(route)
         Log.info("routeDebug: candidate route=\(route.rawValue)")
@@ -3109,7 +3151,7 @@ final class SenderController: ObservableObject {
             return "iPhone / iPad"
         case .wifi(let result):
             return serviceName(of: result) ?? "Wi-Fi device"
-        case .remote(let peerID), .remoteCallback(let peerID, _, _):
+        case .remote(let peerID), .remoteCallback(let peerID, _, _), .relay(let peerID):
             let pinned = TrustStore.shared.pinnedPeers().first { $0.peerID == peerID }
             return pinned?.displayName ?? "Remote device"
         }
@@ -3244,7 +3286,8 @@ final class SenderController: ObservableObject {
     }
 
     private func routeTier(for target: ConnectionTarget) -> Int {
-        RoutePriority.tier(preConnectRoute(for: target))
+        if case .relay = target { return RoutePriority.relayTier }
+        return RoutePriority.tier(preConnectRoute(for: target))
     }
 
     /// Prefers the route Network.framework actually reported
@@ -3252,7 +3295,10 @@ final class SenderController: ObservableObject {
     /// LAN vs AWDL, which `preConnectRoute` cannot always distinguish before
     /// a path exists.
     private func routeTier(for session: DeviceSession) -> Int {
-        RoutePriority.tier(session.route ?? preConnectRoute(for: session.target))
+        // The relay reports route Remote (privacy, labels) but ranks below a
+        // private-network Remote route, which then replaces it.
+        if session.onRelay { return RoutePriority.relayTier }
+        return RoutePriority.tier(session.route ?? preConnectRoute(for: session.target))
     }
 
     /// Builds the transport for a connection target — shared by fresh
@@ -3283,6 +3329,17 @@ final class SenderController: ObservableObject {
             return secureRemoteTransport(forPeerID: peerID)
         case .remoteCallback(let peerID, let host, let port):
             return secureRemoteTransport(forPeerID: peerID, hostOverride: host, portOverride: port)
+        case .relay(let peerID):
+            // The pin, again, at dial time: forgetting or re-pairing since
+            // the request was verified means no dial.
+            guard RelayMacService.shared.isEnrolled(peerID: peerID),
+                  let pin = TrustStore.shared.pin(peerID: peerID),
+                  let identity = TrustStore.shared.ownIdentity() else {
+                Log.info("routeDebug: relay refused for peer=\(peerID) — not enrolled or no pin")
+                return nil
+            }
+            return .relay(peerID: peerID, tls: TLSSessionConfig(identity: SendableSecIdentity(value: identity),
+                                                                pinnedPeerSPKI: pin, peerID: peerID))
         }
     }
 
@@ -3300,9 +3357,17 @@ final class SenderController: ObservableObject {
         case .wifi(let result):
             session.onUSB = false
             session.wifiServiceName = serviceName(of: result)
-        case .remote, .remoteCallback:
+        case .remote, .remoteCallback, .relay:
             session.onUSB = false
         }
+        let toRelay = transport.isRelay
+        let peerKey = session.deviceID ?? session.intendedPeerID ?? session.logicalID
+        if toRelay, !session.onRelay {
+            relayLocalReturn[peerKey, default: RelayLocalReturnPolicy()].relayStarted(now: Date())
+        } else if !toRelay, session.onRelay {
+            relayLocalReturn[peerKey, default: RelayLocalReturnPolicy()].leftRelay(now: Date())
+        }
+        session.onRelay = toRelay
         session.sender.switchTransport(to: transport)
     }
 
@@ -3372,6 +3437,23 @@ final class SenderController: ObservableObject {
                 // A genuinely better route appeared (Remote -> LAN/AWDL,
                 // LAN/AWDL -> USB) — migrate the existing sender through
                 // `switchTransport` instead of creating a second one.
+                // Off the relay, a local route this Mac only discovered must
+                // first outlast a dwell (a stale Bonjour result would bounce
+                // a fresh relay session); one the device asked over, or a
+                // cable, moves at once.
+                if owner.onRelay {
+                    let peerKey = owner.deviceID ?? owner.intendedPeerID ?? owner.logicalID
+                    let requestedByPeer: Bool = {
+                        if case .usb = target { return true }
+                        return initiator == .receiver
+                    }()
+                    guard relayLocalReturn[peerKey, default: RelayLocalReturnPolicy()]
+                        .allowsReturn(requestedByPeer: requestedByPeer, now: Date()) else {
+                        Log.info("routeDebug: \(owner.logicalID) stays on the relay — \(id) not proven yet")
+                        autoConnectPolicy.finish(attempt)
+                        return false
+                    }
+                }
                 guard let transport = buildTransport(for: target) else {
                     autoConnectPolicy.finish(attempt)
                     return false
@@ -3420,13 +3502,6 @@ final class SenderController: ObservableObject {
                                customFrameRateSelection: streamingMode == .custom ? customFrameRate : nil,
                                adaptiveAutomatic: streamingMode == .automatic && adaptiveAutomaticBeta)
         sender.autoReconnectEnabled = autoReconnectEnabled
-        let remoteRoute: Bool
-        switch target {
-        case .remote, .remoteCallback: remoteRoute = true
-        case .usb, .wifi: remoteRoute = false
-        }
-        sender.isRemoteSession = remoteRoute
-        sender.onWelcomed = { PrivacyShield.shared.connected(id, remote: remoteRoute) }
         // Explicit actions start a fresh invitation; a pipeline rebuilt by
         // `restartAll()` keeps its session's invitation so the receiver
         // recognizes it.
@@ -3443,6 +3518,10 @@ final class SenderController: ObservableObject {
                                     displayAssignment: assignment)
         if case .wifi(let result) = target {
             session.wifiServiceName = serviceName(of: result)
+        }
+        if case .relay(let peerID) = target {
+            session.onRelay = true
+            relayLocalReturn[peerID, default: RelayLocalReturnPolicy()].relayStarted(now: Date())
         }
         session.invitation = invitation
         session.isContinuation = continuation != nil && !userInitiated
@@ -3504,18 +3583,34 @@ final class SenderController: ObservableObject {
                 sessionID: session.id, peerID: session.deviceID, name: session.name, generation: generation,
                 send: { [weak sender] m in sender?.sendClipboard(m, generation: generation) }), message)
         }
+        sender.onRelayEnroll = { [weak session] message in
+            guard let session, let peerID = session.deviceID else { return }
+            RelayMacService.shared.handleEnroll(message, fromPeer: peerID, name: session.name)
+        }
+        sender.onRelayAdmitted = { [weak session] in
+            guard let session, let peerID = session.deviceID else { return }
+            let service = RelayMacService.shared
+            guard service.isConfigured else { return }
+            session.sender.sendRelayEnroll(.status(pair: service.statusPair(for: peerID)))
+        }
         sender.onSkydiveAdmitted = { [weak self, weak session] generation in
             // Skydive Remote: an admitted (paired and accepted) connection may use the extension.
             guard let self, let session, self.owns(session) else { return }
             let sender = session.sender
             self.skydive.peerAdmitted(
                 id: session.id, deviceID: session.deviceID, name: session.name, generation: generation,
-                send: { [weak sender] message in sender?.sendSkydive(message, generation: generation) })
+                send: { [weak sender] message in sender?.sendSkydive(message, generation: generation) },
+                postKey: { [weak sender] stroke, usage, modifiers in
+                    sender?.postTalkKey(stroke, hidUsage: usage, modifiers: modifiers) ?? false
+                })
         }
-        sender.onSkydiveMessage = { [weak self, weak session] generation, message in
+        sender.onSkydiveMessage = { [weak self, weak session] generation, message, played in
             guard let self, let session, self.owns(session) else { return }
-            self.skydive.receive(message, peerID: session.id, generation: generation)
+            self.skydive.receive(message, peerID: session.id, generation: generation, played: played)
         }
+        // Frames of a press that is already playing go to the player from the network queue.
+        let micRoute = skydive.micRoute, sessionID = session.id
+        sender.skydiveMicFastPath = { message in micRoute.play(message, session: sessionID) }
         sender.onSessionInputGrantChanged = { [weak self, weak session] granted in
             session?.sessionInputGranted = granted
             // Skydive Remote: losing control cancels this phone's agent task.
@@ -3775,6 +3870,8 @@ final class SenderController: ObservableObject {
             session.failed = true
             session.status = message
             session.sender.stop()
+            // The corpse stays listed (its row offers Connect) but never keeps the slot.
+            self.autoConnectPolicy.attemptFailed(session.attempt)
         }
         sessions.append(session)
         sessionObservations[ObjectIdentifier(session)] = session.objectWillChange.sink { [weak self] in
@@ -3816,6 +3913,7 @@ final class SenderController: ObservableObject {
                 // live-looking session would swallow every future connect.
                 session.failed = true
                 sender.stop()
+                self.autoConnectPolicy.attemptFailed(session.attempt)
             }
         }
         return true
@@ -3836,10 +3934,13 @@ final class SenderController: ObservableObject {
                                                     failed: session.failed) else { return }
             Log.info("connectDebug: explicitConnectTimedOut session=\(session.id) "
                 + "limit=\(Int(PendingConnectPolicy.explicitFirstConnectLimit))s beforeHello=true")
-            self.autoConnectPolicy.suppress(self.identifiers(for: session))
+            // Unreachable, not declined: no automatic redial until the device
+            // is freshly seen again on the local network (or asked explicitly).
+            self.autoConnectPolicy.noteUnreachable(self.identifiers(for: session))
             session.status = PendingConnectPolicy.timeoutStatus(name: session.name, lastStatus: session.status)
             session.failed = true
             session.sender.stop()
+            self.autoConnectPolicy.attemptFailed(session.attempt)
         }
     }
 
@@ -4098,7 +4199,7 @@ final class SenderController: ObservableObject {
     /// mouse, trackpad or keyboard: a device with remote control can't clear other pairings.
     func cleanUpKnownDevices(_ ids: [String]) {
         guard let event = NSApp.currentEvent?.cgEvent,
-              PrivacyShieldPolicy.isPhysical(sourcePID: event.getIntegerValueField(.eventSourceUnixProcessID)) else {
+              ConsentInputPolicy.isPhysical(sourcePID: event.getIntegerValueField(.eventSourceUnixProcessID)) else {
             Log.info("trustDebug: clean up ignored: it didn't come from this Mac's own input")
             return
         }
@@ -4291,7 +4392,10 @@ final class SenderController: ObservableObject {
     func setSessionPolicy(_ policy: IncomingSessionPeerPolicy?, peerID: String) -> Bool {
         guard policy != .alwaysAllow || !anySessionHasEffectiveInput else { return false }
         IncomingSessionPolicyStore.setPolicy(policy, peerID: peerID, role: .sender)
-        if policy == .blocked { revokeIncomingSessionAuthority(peerID: peerID) }
+        if policy == .blocked {
+            RelayMacService.shared.disable(peerID: peerID, notifyPeer: true, reason: "blocked")
+            revokeIncomingSessionAuthority(peerID: peerID)
+        }
         objectWillChange.send()
         return true
     }
@@ -4476,6 +4580,7 @@ final class SenderController: ObservableObject {
             default: String(localized: "\(session.name) declined the connection.")
             }
             session.sender.stop()
+            autoConnectPolicy.attemptFailed(session.attempt)
         }
     }
 
@@ -4770,9 +4875,21 @@ final class PermissionMonitor: ObservableObject {
 
     init() {
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
-            Task { @MainActor in self.refresh() }
+    }
+
+    /// While Settings is on screen, so its rows follow a change made in System Settings.
+    /// Not while it's closed: the window is kept, and this used to poll for as long as the app ran.
+    func startWatching() {
+        refresh()
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
         }
+    }
+
+    func stopWatching() {
+        timer?.invalidate()
+        timer = nil
     }
 
     func refresh() {

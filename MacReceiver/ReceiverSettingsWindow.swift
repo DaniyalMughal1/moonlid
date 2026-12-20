@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import Sparkle
 import SwiftUI
 
 /// The Mac Receiver's Settings window: the same System Settings-style shell
@@ -15,9 +14,9 @@ enum ReceiverSettingsWindow {
     private static var window: NSWindow?
     private static let autosaveName = "ReceiverSettingsWindow"
 
-    static func show(controller: ReceiverController, updater: SPUStandardUpdaterController?) {
+    static func show(controller: ReceiverController) {
         if window == nil {
-            let splitViewController = ReceiverSettingsSplitViewController(controller: controller, updater: updater)
+            let splitViewController = ReceiverSettingsSplitViewController(controller: controller)
             let w = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 800, height: 580),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -40,7 +39,6 @@ enum ReceiverSettingsWindow {
 @MainActor
 final class ReceiverSettingsSplitViewController: NSSplitViewController, NSToolbarDelegate {
     let controller: ReceiverController
-    let updater: SPUStandardUpdaterController?
     let navigationModel = ReceiverSettingsNavigationModel()
 
     private var didConfigureToolbar = false
@@ -48,9 +46,8 @@ final class ReceiverSettingsSplitViewController: NSSplitViewController, NSToolba
     private weak var navigationSegmentedControl: NSSegmentedControl?
     private var cancellables = Set<AnyCancellable>()
 
-    init(controller: ReceiverController, updater: SPUStandardUpdaterController?) {
+    init(controller: ReceiverController) {
         self.controller = controller
-        self.updater = updater
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -75,7 +72,7 @@ final class ReceiverSettingsSplitViewController: NSSplitViewController, NSToolba
         addSplitViewItem(sidebarItem)
 
         let detailHosting = NSHostingController(rootView: ReceiverSettingsDetailView(
-            controller: controller, updater: updater, navigationModel: navigationModel))
+            controller: controller, navigationModel: navigationModel))
         let detailItem = NSSplitViewItem(viewController: detailHosting)
         detailItem.holdingPriority = .defaultLow
         addSplitViewItem(detailItem)
@@ -360,7 +357,6 @@ struct ReceiverSettingsSidebarView: View {
 /// The detail pane for the selected category.
 struct ReceiverSettingsDetailView: View {
     @ObservedObject var controller: ReceiverController
-    let updater: SPUStandardUpdaterController?
     @ObservedObject var navigationModel: ReceiverSettingsNavigationModel
 
     var body: some View {
@@ -377,7 +373,7 @@ struct ReceiverSettingsDetailView: View {
             case .remoteAccess:
                 ReceiverRemoteAccessSettingsView(controller: controller)
             case .system:
-                ReceiverSystemSettingsView(controller: controller, updater: updater)
+                ReceiverSystemSettingsView(controller: controller)
             #if DEBUG
             case .developer:
                 ReceiverDeveloperSettingsView(controller: controller)

@@ -50,7 +50,7 @@ enum SessionInvitationResult: String, Codable, Equatable, Sendable {
 }
 
 /// A display session invitation. Sent by the Mac Sender (the only dialer,
-/// PROTOCOL.md §1) on every application handshake with a pv 21+ receiver,
+/// PROTOCOL.md §1) on every application handshake with a receiver,
 /// whichever side initiated. The `id` is unique per logical session and is
 /// reused unchanged across in-place reconnects so the receiver can recognize
 /// a session it already accepted.
@@ -492,15 +492,12 @@ struct SessionAdmissionGate: Equatable, Sendable {
         case refused(SessionInvitationResult)
     }
 
-    private(set) var receiverAccepted: Bool
+    private(set) var receiverAccepted = false
     private(set) var receiverAskingUser = false
     private(set) var senderApproved: Bool
     private(set) var refusal: SessionInvitationResult?
 
-    init(receiverSupportsInvitations: Bool, needsSenderApproval: Bool) {
-        // A pre-pv 21 receiver has no invitation step; the Sender still owns
-        // its own approval of a receiver-initiated request.
-        receiverAccepted = !receiverSupportsInvitations
+    init(needsSenderApproval: Bool) {
         senderApproved = !needsSenderApproval
     }
 
@@ -541,12 +538,12 @@ struct SessionAdmissionGate: Equatable, Sendable {
 
     /// A new application connection of the same logical session (reconnect,
     /// route migration): the receiver's acceptance belonged to the old
-    /// connection, so a pv 21+ receiver must accept again on this one. The
+    /// connection, so the receiver must accept again on this one. The
     /// Sender's own decision and any refusal are about the logical session
     /// and carry over.
-    mutating func beginConnection(receiverSupportsInvitations: Bool) {
+    mutating func beginConnection() {
         guard refusal == nil else { return }
-        receiverAccepted = !receiverSupportsInvitations
+        receiverAccepted = false
         receiverAskingUser = false
     }
 }
@@ -562,7 +559,7 @@ enum SessionInvitationProgress: Equatable, Sendable {
 }
 
 /// Receiver-side admission for the current connection. Video and audio from
-/// a pv 21+ sender are only presented once its invitation is accepted here.
+/// a sender are only presented once its invitation is accepted here.
 /// `acceptedInvitationID` survives connection churn (not launches) so an
 /// in-place reconnect of an already-accepted session is recognized without
 /// a new prompt.
@@ -611,15 +608,5 @@ struct ReceiverSessionAdmission: Equatable, Sendable {
 
     func isContinuation(of invitation: SessionInvitation, peerID: String?) -> Bool {
         invitation.id == acceptedInvitationID && peerID == acceptedPeerID
-    }
-
-    /// A pre-pv 21 sender cannot carry intent or be declined in-band, so it is
-    /// admitted only if this receiver would accept a background attempt from
-    /// it anyway. Anything stricter fails closed — an older peer must never
-    /// silently bypass the user's approval preference.
-    static func admitsLegacySender(peerID: String?, role: RolePreferences = .receiverRole,
-                                   defaults: UserDefaults = .standard) -> Bool {
-        IncomingSessionPolicyStore.decision(peerID: peerID, intent: .automatic, role: role,
-                                            defaults: defaults) == .accept
     }
 }

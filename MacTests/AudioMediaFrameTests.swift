@@ -135,15 +135,7 @@ final class AudioMediaFrameTests: XCTestCase {
         XCTAssertEqual(AVSyncOffset.videoDelayMs(for: -10_000), AVSyncOffset.range.upperBound)
     }
 
-    // MARK: - Protocol version gating
-
-    func testAudioWireVersionIsFixedAtItsShippedProtocolVersion() {
-        // Audio shipped at wire version 12 — a historical fact that must
-        // never drift, even though a later feature (Mirror display
-        // selection, 13) has since become the one that matches `version`
-        // exactly — see MirrorDisplayWireTests.
-        XCTAssertEqual(WireProtocol.audioWireVersion, 12)
-    }
+    // MARK: - audioState
 
     func testAudioStateUpdateParsesEnabledField() {
         XCTAssertEqual(AudioStateUpdate(message: ["type": "audioState", "enabled": true])?.enabled, true)

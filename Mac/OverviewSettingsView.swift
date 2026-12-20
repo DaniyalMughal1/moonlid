@@ -174,6 +174,8 @@ struct GettingStartedSection: View {
     @ObservedObject private var agents: SkydiveAgentHost
     /// The same key the agent host writes when an agent is chosen.
     @AppStorage(SkydiveAgentHost.selectedKey) private var chosenAgent: String?
+    /// Opened only by the owner's click; never on launch.
+    @State private var choosingAgent = false
     let onOpenDevices: () -> Void
     let onOpenSystem: () -> Void
 
@@ -225,6 +227,9 @@ struct GettingStartedSection: View {
                     .accessibilityIdentifier("gettingStarted.\(step.id)")
                 }
             }
+            .sheet(isPresented: $choosingAgent) {
+                AgentPickerSheet(host: host, mode: .onboarding, onClose: { choosingAgent = false }, onOpenSystem: onOpenSystem)
+            }
         }
     }
 
@@ -243,16 +248,9 @@ struct GettingStartedSection: View {
             }
             .controlSize(.small)
         case .chooseAgent?:
-            Menu("Choose") {
-                Button("Manual Desktop") {
-                    // Already the current agent: selecting it again changes nothing, so just remember the choice.
-                    if agents.snapshot.selected == .manual { chosenAgent = AgentID.manual.rawValue }
-                    else { Task { await agents.select(.manual) } }
-                }
-                Button("Skydive (voice)") { Task { await agents.select(.skydive) } }
-                Button("Freefall (preview)…", action: onOpenSystem)
-            }
-            .controlSize(.small).fixedSize()
+            Button("Choose…") { choosingAgent = true }
+                .controlSize(.small)
+                .accessibilityIdentifier("gettingStarted.chooseAgent")
         case .getBlackHole?: Button("Get BlackHole…") { Self.open("https://existential.audio/blackhole/") }.controlSize(.small)
         case .openVoice?: Button("Voice Settings", action: onOpenSystem).controlSize(.small)
         case nil: EmptyView()

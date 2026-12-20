@@ -1,0 +1,6 @@
+# Only the sources go into the relay image (deploy/Dockerfile copies Kit and Server).
+**/.build
+**/.swiftpm
+**/Package.resolved.orig
+deploy
+README.md

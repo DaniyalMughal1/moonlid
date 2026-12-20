@@ -60,6 +60,21 @@ public final class SkydiveTrayModel: ObservableObject {
     /// Text for the compose field to take over (a transcript to review).
     @Published public var incomingDraft: String?
     @Published public var agentNote: String?
+    /// One-hold Talk: presses come back as text to review instead of audio into the Mac's app.
+    @Published public var dictateText = false {
+        didSet { if dictateText != oldValue { saveDictateText(dictateText) } }
+    }
+    /// What the Mac last said about a Talk press ("Claude · ⌘D · Listening").
+    @Published public var talkLine: String?
+    /// The last press may have left Skydive listening: offer the Mac's read-only check.
+    @Published public var offersListenerCheck = false
+    /// Skydive couldn't be confirmed off, so the Mac holds its input on the virtual
+    /// microphone: offer Retry Mute and Restore Mac Mic (the phone stays muted).
+    @Published public var offersListenerRecovery = false
+    /// Where a live press's audio gets to: iPhone, the Mac's virtual mic, Skydive (from existing status).
+    @Published public var pathLine: String?
+    /// Sends a recovery request to the Mac; false when nothing left the phone.
+    public var sendRecovery: (ListenerRecoveryRequest) -> Bool = { _ in false }
 
     /// Sends a tray command; calls back with delivery (nil = unknown).
     public var perform: (TrayCommand, @escaping @MainActor (Bool?) -> Void) -> Void = { _, done in done(false) }
@@ -71,11 +86,12 @@ public final class SkydiveTrayModel: ObservableObject {
     public var micStop: () -> Void = {}
     /// Try Again after a silent press (explicit tap).
     public var micRetry: () -> Void = {}
-    /// The hold-to-talk button was let go: the utterance is complete (Freefall transcribes it).
+    /// The hold-to-talk button was let go: the utterance is complete.
     public var micRelease: () -> Void = {}
     public var micSelect: (String) -> Void = { _ in }
     public var zoom: (SkydivePanelRegion?) -> Void = { _ in }
     public var saveSettings: (SkydiveTraySettings) -> Void = { _ in }
+    public var saveDictateText: (Bool) -> Void = { _ in }
     /// Sends an agent command; false when nothing left the phone.
     public var sendAgent: (AgentCommand) -> Bool = { _ in false }
 
@@ -163,6 +179,35 @@ public final class SkydiveTrayModel: ObservableObject {
     }
 
     public func refreshAgents() { _ = sendAgent(.refresh) }
+
+    /// "Check Skydive Mic": the Mac reads whether Skydive is listening and
+    /// answers on the Talk line. It never presses anything for this.
+    /// Retry Mute: the Mac presses Skydive's mute once (never start) and checks it stays off.
+    public func retryMacMute() {
+        guard sendRecovery(.retryMute(requestID: UUID())) else {
+            talkLine = "Not connected to the Mac"
+            return
+        }
+        talkLine = "Asking the Mac to mute Skydive…"
+    }
+
+    /// Restore Mac Mic, after the warning: the Mac's own microphone comes back while Skydive may still listen.
+    public func restoreMacMic() {
+        guard sendRecovery(.restoreMacMicrophone(requestID: UUID())) else {
+            talkLine = "Not connected to the Mac"
+            return
+        }
+        offersListenerRecovery = false
+        talkLine = "Asking the Mac to put its microphone back…"
+    }
+
+    public func checkMacListener() {
+        guard sendAgent(.refresh) else {
+            talkLine = "Not connected to the Mac"
+            return
+        }
+        talkLine = "Asking the Mac whether Skydive is listening…"
+    }
 
     @discardableResult
     private func send(_ command: AgentCommand?, what: String) -> Bool {

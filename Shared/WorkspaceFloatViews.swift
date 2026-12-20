@@ -13,7 +13,7 @@ import UIKit
 /// Selected float: a deeper blue than the pane-drop highlight (a translucent fill), stroke only.
 private let floatAccent = Color(red: 0.26, green: 0.56, blue: 1.0)
 private let floatChip = Color(white: 0.1, opacity: 0.88)
-private let floatCorner: CGFloat = 10
+private let floatCorner = CGFloat(WorkspaceFloatLayering.cornerRadius)
 
 private extension WorkspaceRect {
     func screen(in picture: CGRect) -> CGRect {
@@ -255,6 +255,8 @@ struct WorkspaceFloatLayer: View {
     @State private var closeExpiry: Task<Void, Never>?
     @State private var armedCloseLayout: WorkspaceLayout?
     @State private var accessibleCloseID: String?
+    /// Each float's title pill as last laid out (its capsule: icon, title and ⋯, all one touch area).
+    @State private var pillSizes: [String: CGSize] = [:]
     /// Circling toward the other placement: where the finger is and how far along.
     @State private var ring: Ring?
     /// The float folded into a card while it's being docked (`model.dockingFloat`, circled while
@@ -346,6 +348,7 @@ struct WorkspaceFloatLayer: View {
             if let armed = quickClose.armedID, targets[armed] == nil { cancelQuickClose() }
         }
         .onChange(of: toGlobal) { _ in publishCloseTargets(closeTargets) }
+        .onPreferenceChange(FloatPillSizes.self) { pillSizes = $0 }
         .onChange(of: model.floatCloseCancellationGeneration) { _ in cancelQuickClose() }
         .onChange(of: model.active) { _ in cancelQuickClose() }
         .onChange(of: model.layout) { _ in cancelQuickClose() }
@@ -541,7 +544,18 @@ struct WorkspaceFloatLayer: View {
         let size = WorkspaceFloatLayering.pillBounds(WorkspaceRect(held)).cgRect.size
         let pill = WorkspaceOverlayPlacement.floatPill(content: held, size: size, safe: safeArea, picture: picture)
             .offsetBy(dx: rect.midX - held.midX, dy: rect.minY - held.minY)
-        return WorkspaceOverlayPlacement.floatPillClearingRails(pill, safe: safeArea, picture: picture, rails: railFrames)
+        let placed = WorkspaceOverlayPlacement.floatPillClearingRails(pill, safe: safeArea, picture: picture, rails: railFrames)
+        // Moved toward the close dot's corner (a landscape side's safe area, a rail): shorter instead.
+        return WorkspaceFloatLayering.pill(placed, leavingCloseOn: rect)
+    }
+
+    /// The title pill's touch area as drawn: placed by `pillFrame`, at its measured size (never
+    /// wider than that frame), or the whole frame until it has been laid out once.
+    private func drawnPill(_ id: String, rect: CGRect) -> CGRect {
+        let frame = pillFrame(rect, held: rect)
+        guard let size = pillSizes[id], size.width > 0, size.height > 0 else { return frame }
+        let width = min(size.width, frame.width), height = max(size.height, frame.height)
+        return CGRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height)
     }
 
     private func grabberFrame(_ rect: CGRect, held: CGRect) -> CGRect {
@@ -556,12 +570,13 @@ struct WorkspaceFloatLayer: View {
 
     /// The selected float's close dot, on its rounded top-left corner. Other floats show none.
     /// It steps aside (hides) where its spot is taken: a float in front, a control, a rail, the
-    /// float's own title pill or grips.
+    /// float's own title pill as drawn, or its grips. The pill leaves the corner free on any float
+    /// wide enough for both (`WorkspaceFloatLayering.pillBounds`), so no resizing is needed first.
     private func closeTarget(_ id: String, rect: CGRect, covers: [CGRect]) -> CGRect? {
         guard model.active == id, model.dockingFloat != id, motion.edges[id] == nil, motion.frames[id] == nil,
               start[id] == nil, resizeStart[id] == nil else { return nil }
         let obstacles = covers + closeAvoiding + railFrames
-            + [pillFrame(rect, held: rect), gripFrame(rect, leading: true), gripFrame(rect, leading: false)]
+            + [drawnPill(id, rect: rect), gripFrame(rect, leading: true), gripFrame(rect, leading: false)]
         return WorkspaceFloatLayering.closeTarget(onCornerOf: rect, cornerRadius: floatCorner,
                                                   safe: safeArea ?? picture, avoiding: obstacles)
     }
@@ -686,9 +701,12 @@ struct WorkspaceFloatLayer: View {
         return HStack(spacing: 4) {
             HStack(spacing: 6) {
                 if maxWidth >= 90 { appIcon(id, size: 14) }
+                // The rest of the pill is fixed (10 lead, icon 14 + 6, 4, ⋯ 34): the title takes what's
+                // left of `maxWidth`, so at any text size the pill stays inside it (a long title
+                // truncates in the middle and never reaches the close dot's corner).
                 Text(title(id)).font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(Color.white.opacity(active ? 1 : 0.8))
-                    .frame(maxWidth: max(maxWidth - 64, 12))
+                    .frame(maxWidth: max(maxWidth - (maxWidth >= 90 ? 68 : 48), 12))
             }
             .opacity(docked ? 0 : 1)
             .padding(.leading, 10)
@@ -712,6 +730,7 @@ struct WorkspaceFloatLayer: View {
         .fixedSize()
         .background(Capsule().fill(floatChip).opacity(docked ? 0 : 1).allowsHitTesting(!docked))
         .overlay(Capsule().strokeBorder(outline, lineWidth: active ? 2 : 1).opacity(docked ? 0 : 1).allowsHitTesting(false))
+        .background(GeometryReader { Color.clear.preference(key: FloatPillSizes.self, value: [id: $0.size]) })
         .environment(\.colorScheme, .dark)
         .accessibilityHidden(docked)
         .workspaceRailObstacle(!docked)
@@ -896,13 +915,17 @@ struct WorkspaceFloatLayer: View {
                     model.endFloatGesture(id)
                     return
                 }
-                release(id, frame: held[id] ?? motion.frames[id] ?? model.layout.float(id)?.frame ?? .unit, velocity: velocity(list))
+                release(id, frame: held[id] ?? motion.frames[id] ?? model.layout.float(id)?.frame ?? .unit,
+                        velocity: velocity(list, liftedAt: v.time.timeIntervalSinceReferenceDate))
             }
     }
 
-    /// Picture points per second over the last ~80 ms of the drag.
-    private func velocity(_ list: [Sample]) -> (x: Double, y: Double) {
-        guard let last = list.last, let first = list.first(where: { last.time - $0.time <= 0.08 }) else { return (0, 0) }
+    /// Picture points per second over the last ~80 ms before the finger lifted. A finger resting
+    /// still sends no samples, so one held longer than that before lifting threw nothing: the
+    /// float stays where it was put instead of gliding on at the speed it was moved before.
+    private func velocity(_ list: [Sample], liftedAt lift: TimeInterval) -> (x: Double, y: Double) {
+        guard let last = list.last, lift - last.time <= 0.08,
+              let first = list.first(where: { last.time - $0.time <= 0.08 }) else { return (0, 0) }
         let dt = last.time - first.time
         guard dt > 0.008 else { return (0, 0) }
         return ((last.point.x - first.point.x) / dt, (last.point.y - first.point.y) / dt)
@@ -1569,7 +1592,7 @@ struct WorkspaceFloatLayer: View {
         case .pull:
             handleTouches[id] = nil
             guard let s = motion.edges[id], s.kind == nil else { return }
-            let speed = velocity(t.samples)
+            let speed = velocity(t.samples, liftedAt: v.time.timeIntervalSinceReferenceDate)
             let inward = Double(split(CGSize(width: speed.x, height: speed.y), tab.edge).inward)
             let travel = s.path.travel
             let rate = travel > 1 ? inward / travel : 0
@@ -1768,6 +1791,14 @@ private struct FloatResizePointer: ViewModifier {
     let leading: Bool
     func body(content: Content) -> some View {
         content.hoverEffect(.lift)
+    }
+}
+
+/// Each float's title pill size as laid out, by float id (`WorkspaceFloatLayer.drawnPill`).
+private struct FloatPillSizes: PreferenceKey {
+    static let defaultValue: [String: CGSize] = [:]
+    static func reduce(value: inout [String: CGSize], nextValue: () -> [String: CGSize]) {
+        value.merge(nextValue()) { $1 }
     }
 }
 #endif

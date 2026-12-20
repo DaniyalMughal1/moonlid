@@ -23,9 +23,9 @@ commit count as build number. It then stages a drag-to-Applications disk image:
 | `Moonlid.app` and an `Applications` link | the app, installed by dragging |
 | `LICENSE.txt` | the GPL-3.0 text (GPL-3.0 §4, §6) |
 | `THIRD_PARTY_NOTICES.txt` | upstream credits, the modification notice (§5a), bundled components, non-affiliation |
-| `Licenses/` | license and NOTICE files of the Swift packages compiled in (Sparkle: MIT; swift-crypto, swift-certificates, swift-asn1: Apache-2.0, which requires its text and NOTICE files to accompany binaries), with their pinned revisions |
+| `Licenses/` | license and NOTICE files of the Swift packages compiled in (swift-crypto, swift-certificates, swift-asn1: Apache-2.0, which requires its text and NOTICE files to accompany binaries), with their pinned revisions |
 | `SOURCE.txt` | repository URL, full commit hash and how to check it out (§6d) |
-| `BUILD-INFO.txt` | version, commit, Xcode and SDK, signing mode, Freefall pin, executable hashes |
+| `BUILD-INFO.txt` | version, commit, Xcode and SDK, signing mode, executable hashes |
 | `README-NOT-DISTRIBUTABLE.txt` or `README.txt` | what this image is |
 
 Next to the image it writes `<image>.sha256`, and `Moonlid-<version>-source.tar.gz`
@@ -61,27 +61,17 @@ every one:
 
 | Code | Where | Signed with |
 |---|---|---|
-| Moonlid | `Contents/MacOS/Moonlid` (arm64 + x86_64) | hardened runtime, the app's entitlements, the embedded profile |
+| Moonlid | `Contents/MacOS/Moonlid` (arm64 only) | hardened runtime, the app's entitlements, the embedded profile |
 | Recovery helper | `Contents/MacOS/SkydiveRecoveryAgent`, started by `Contents/Library/LaunchAgents/<bundle ID>.recovery.plist` | hardened runtime, identifier `<bundle ID>.recovery`, no entitlements (Xcode's development-only App ID entitlement is dropped: a nonbundled tool can't carry the profile it would need) |
-| Sparkle 2.10.1 | `Contents/Frameworks/Sparkle.framework` with `Autoupdate`, `Updater.app`, `Downloader.xpc`, `Installer.xpc` (its four helpers are ad-hoc signed in a development build) | Sparkle's documented order; linked but never started and given no feed. Dropping Sparkle from the Mac target would remove five of these |
-| Freefall runtime (optional) | `Contents/Resources/Freefall`: CPython 3.13, its extension modules and dylibs, `freefall-client` (86 Mach-O files: 84 libraries, 2 executables; arm64 only) | libraries first, deepest first; executables with empty entitlements (library validation stays on) |
 
 The app's `keychain-access-groups` entitlement is restricted: macOS honors it
 only when a provisioning profile authorizes it, so a Developer ID build needs a
 **Developer ID provisioning profile** for the app's App ID (Keychain Sharing
 enabled). A development build embeds a development profile instead.
 
-Freefall's code sits in `Contents/Resources`, which Apple's bundle layout
-reserves for non-code. Signing each file explicitly, as the script does, is
-what notarization needs; if the notary log ever objects to the location, the
-fix Apple documents is to move the runtime to `Contents/Frameworks` (or
-`Contents/Helpers`) and leave symlinks. Moonlid starts Python with `-I -B` and
-`PYTHONDONTWRITEBYTECODE=1`, so it never writes `.pyc` files into the signed
-bundle.
-
 ### Reproducibility
 
-Same commit, same Xcode, same Freefall bundle: the same source, settings,
+Same commit, same Xcode: the same source, settings,
 version and build number, file timestamps set from the commit time
 (`SOURCE_DATE_EPOCH`), `ZERO_AR_DATE=1`, and the builder's home folder mapped
 out of C/C++ file names and debug info. What still differs between two builds:
@@ -137,27 +127,15 @@ GPL-3.0. For the Mac image:
   The commit must be pushed (and should be tagged, e.g. `v0.2.0`) before the
   image goes to anyone, and must stay available as long as the binary is offered.
   Corresponding Source includes the build scripts (`project.yml`, `generate.sh`,
-  `scripts/release/`, `scripts/*freefall*.sh`), which are in the repository.
+  `scripts/release/`), which are in the repository.
   The Swift packages are fetched by exact version from their public
   repositories; publishing their source archives alongside is the
   self-contained option.
 - **Bundled components**, all compatible with distribution next to GPL-3.0 code:
-  Sparkle (MIT), swift-crypto/-certificates/-asn1 and the BoringSSL code in
-  swift-crypto (Apache-2.0; texts in `Licenses/`), Insomnia-derived code (MIT,
-  text in the notices). Freefall (MIT) and its runtime are separate programs
-  Moonlid starts, an aggregate rather than part of the GPL-covered work. Its
-  bundle carries Freefall's license, `NOTICE.txt`, CPython's license (PSF, with
-  the libraries CPython is built with) and each Python package's own license
-  in its `.dist-info`: MIT, BSD, Apache-2.0, PSF, MIT-CMU and MPL-2.0
-  (certifi, shipped as source, which is what MPL-2.0 asks for). Pillow's
-  license file covers the image libraries it bundles; numpy uses Apple's
-  Accelerate and bundles no Fortran runtime; onnxruntime includes its
-  `ThirdPartyNotices.txt`. pyobjc-core and five pyobjc framework wheels ship no
-  license file of their own; the same MIT text (same authors) is in
-  `pyobjc_framework_cocoa`. Adding pyobjc's text to `THIRD_PARTY_NOTICES.md`
-  would close that gap.
-- **Not bundled**: BlackHole (GPL-3.0; detected by its Core Audio UID only),
-  Ollama and any model (detected or started from the user's own install).
+  swift-crypto/-certificates/-asn1 and the BoringSSL code in swift-crypto
+  (Apache-2.0; texts in `Licenses/`), Insomnia-derived code (MIT, text in the
+  notices).
+- **Not bundled**: BlackHole (GPL-3.0; detected by its Core Audio UID only).
 
 ### App Store and TestFlight vs GPL-3.0
 
@@ -195,7 +173,7 @@ doesn't raise this question.
 ### Names and trademarks
 
 - Moonlid must not suggest it is made or endorsed by Apple, OpenAI, MeowDisplay,
-  OpenDisplay, Freefall, Ollama or Existential Audio; the notices say so and the
+  OpenDisplay or Existential Audio; the notices say so and the
   image's README repeats it. Store metadata may name other products only to
   describe compatibility (App Review Guideline 5.2).
 - Some internal identifiers still carry upstream or working names
@@ -236,7 +214,6 @@ Personal Team.
 - Embedding nonstandard code structures in a bundle: https://developer.apple.com/documentation/xcode/embedding-nonstandard-code-structures-in-a-bundle
 - Hardened Runtime: https://developer.apple.com/documentation/security/hardened-runtime
 - TN3125, Inside Code Signing: Provisioning Profiles: https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles
-- Sparkle, code signing its helpers: https://sparkle-project.org/documentation/sandboxing/
 - GNU GPL v3: https://www.gnu.org/licenses/gpl-3.0.html
 - FSF on GNU Go and the App Store (2010): https://www.fsf.org/news/2010-05-app-store-compliance
 - Apple Media Services Terms (Usage Rules): https://www.apple.com/legal/internet-services/itunes/

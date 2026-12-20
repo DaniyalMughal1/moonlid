@@ -659,6 +659,21 @@ struct LocalCalculatorLayer<Chip: View>: View {
         }
         let size = CGSize(width: min(preferred.width, bounds.width), height: min(preferred.height, bounds.height))
         let placed = LocalCalculatorPlacement.panelFrame(button: anchor, size: size, bounds: bounds, obstacles: obstacles)
+        // A panel too tall to keep clear of a control drawn across its top row opens below that
+        // control, smaller, while its smallest height still fits there: on a landscape iPhone, Demo
+        // Mode's banner sat on the header, so Close Calculator exited the demo instead. The usual
+        // gap narrows if that's what lets it fit (the control's reserved area is already padded).
+        let header = CGRect(x: placed.minX, y: placed.minY, width: placed.width, height: 44)
+        // Only what lies across the top (a banner), not a tray running down the side past it.
+        let across = obstacles.filter { !$0.isNull && !$0.isEmpty && $0.intersects(header) && $0.maxY < placed.midY }
+        let smallest = LocalCalculatorWindowGeometry.minimumSize(model.mode).height
+        if let cover = across.map(\.maxY).max(), bounds.maxY - cover >= smallest {
+            let top = cover + min(LocalCalculatorPlacement.spacing, bounds.maxY - cover - smallest)
+            let below = CGRect(x: bounds.minX, y: top, width: bounds.width, height: bounds.maxY - top)
+            let fitted = CGSize(width: size.width, height: min(size.height, below.height))
+            let lowered = LocalCalculatorPlacement.panelFrame(button: anchor, size: fitted, bounds: below, obstacles: obstacles)
+            return settled(lowered, metrics: metrics, bounds: below)
+        }
         return settled(placed, metrics: metrics, bounds: bounds)
     }
 
@@ -1425,9 +1440,13 @@ private struct LocalCalculatorKeypadView: View {
         } label: {
             keyLabel(id, glyph: glyph)
                 .frame(width: min(width, height), height: min(width, height))
-                .contentShape(Circle())
         }
-        .buttonStyle(LocalCalculatorKeyStyle(role: role(id), selected: selected))
+        // The circle stays as drawn; the touch area is its whole grid cell and half the gap
+        // around it, so neighbouring keys meet without overlapping (on an iPhone 18 Pro's short
+        // landscape scientific keypad, a 24.3 pt circle answers across 30.3 × 36 pt).
+        .buttonStyle(LocalCalculatorKeyStyle(role: role(id), selected: selected,
+                                             touch: CGSize(width: width + Self.gap, height: height + Self.gap)))
+        .padding(-Self.gap / 2)
         .frame(width: width, height: height)
         .accessibilityLabel(accessibilityLabel(id))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -1970,6 +1989,8 @@ private enum LocalCalculatorKeyRole {
 private struct LocalCalculatorKeyStyle: ButtonStyle {
     let role: LocalCalculatorKeyRole
     let selected: Bool
+    /// The area that answers a touch, centred on the circle.
+    let touch: CGSize
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = Circle()
@@ -1980,6 +2001,8 @@ private struct LocalCalculatorKeyStyle: ButtonStyle {
             .overlay(shape.strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75))
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .frame(width: touch.width, height: touch.height)
+            .contentShape(Rectangle())
     }
 }
 

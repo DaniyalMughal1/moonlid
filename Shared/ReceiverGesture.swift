@@ -55,6 +55,62 @@ enum ReceiverGesture: String, CaseIterable {
     }
 }
 
+extension ReceiverGesture {
+    /// Semantic actions a button or sequence step may use.
+    static let oneTapActions: [ReceiverGesture] = [.menuBar, .showDesktop, .controlCenter, .missionControl,
+                                                   .appExpose, .launchpad, .spotlight, .nextSpace, .previousSpace]
+
+    var title: String {
+        switch self {
+        case .missionControl: return String(localized: "Mission Control")
+        case .appExpose: return String(localized: "App Exposé")
+        case .nextSpace: return String(localized: "Next Space")
+        case .previousSpace: return String(localized: "Previous Space")
+        case .showDesktop: return String(localized: "Show Desktop")
+        case .launchpad: return String(localized: "Launchpad")
+        case .spotlight: return String(localized: "Spotlight")
+        case .controlCenter: return String(localized: "Control Center")
+        case .menuBar: return String(localized: "Menu Bar")
+        }
+    }
+}
+
+/// A short guide to the Mac gestures, each with a button that does the same
+/// (Settings › Gestures, and VoiceOver actions on the Mac screen). The finger
+/// descriptions match the recognizers above (GestureGuideTests).
+enum GestureGuide {
+    struct Entry: Identifiable, Equatable {
+        let gesture: ReceiverGesture
+        let fingers: String
+        var id: String { gesture.rawValue }
+        var title: String { gesture.title }
+    }
+
+    static let macEntries: [Entry] = [
+        Entry(gesture: .missionControl, fingers: String(localized: "Swipe up with three fingers")),
+        Entry(gesture: .appExpose, fingers: String(localized: "Swipe down with three fingers")),
+        Entry(gesture: .nextSpace, fingers: String(localized: "Swipe left with three fingers")),
+        Entry(gesture: .previousSpace, fingers: String(localized: "Swipe right with three fingers")),
+        Entry(gesture: .spotlight, fingers: String(localized: "Tap with three fingers")),
+        Entry(gesture: .showDesktop, fingers: String(localized: "Spread three fingers apart")),
+        Entry(gesture: .launchpad, fingers: String(localized: "Pinch three fingers together")),
+    ]
+
+    static func entry(_ gesture: ReceiverGesture) -> Entry? { macEntries.first { $0.gesture == gesture } }
+
+    /// Two-finger pinch either zooms this device's view of the Mac or sends the app's zoom keys.
+    static func zoomNote(pinchTarget: ReceiverGestureTarget) -> String {
+        switch pinchTarget {
+        case .app:
+            String(localized: "Two-finger pinch zooms in the Mac's app, using the keys in App Gesture Commands.")
+        case .viewport:
+            String(localized: "Two-finger pinch zooms your view only on this device; the Mac doesn't change. Double-tap with two fingers to reset it.")
+        case .disabled:
+            String(localized: "Two-finger pinch is off: it neither zooms your view nor reaches the Mac.")
+        }
+    }
+}
+
 /// The receiver surface's custom direct-touch multi-finger recognizers.
 enum ReceiverMultiFingerRecognizer: CaseIterable {
     /// Two-finger remote scroll and local viewport pinch/zoom/pan/rotation

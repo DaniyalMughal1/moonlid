@@ -52,7 +52,7 @@ final class AppPresentationTests: XCTestCase {
         let defaults = freshDefaults()
         XCTAssertEqual(AppPresentationStore.resolve(defaults: defaults), .dockAndMenuBar)
         XCTAssertEqual(defaults.string(forKey: "presentation"), "dockAndMenuBar")
-        // Sparkle's first-launch flag, written after the first resolve, changes nothing later.
+        // MeowDisplay's updater first-launch flag, if it appears later, changes nothing.
         defaults.set(true, forKey: "SUHasLaunchedBefore")
         XCTAssertEqual(AppPresentationStore.resolve(defaults: defaults), .dockAndMenuBar)
     }

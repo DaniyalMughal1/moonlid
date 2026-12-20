@@ -161,7 +161,7 @@ final class SessionAuthorityRevocationTests: XCTestCase {
     func testRevokingTheCurrentPeerDropsItsAdmission() {
         var admission = ReceiverSessionAdmission()
         admission.beginConnection()
-        admission.admit(invitationID: nil, peerID: "P")   // legacy sender: nothing remembered
+        admission.admit(invitationID: nil, peerID: "P")   // no invitation: nothing remembered
         XCTAssertTrue(admission.revoke(peerID: "P", currentPeerID: "P"))
         XCTAssertFalse(admission.admitted)
     }
@@ -169,24 +169,20 @@ final class SessionAuthorityRevocationTests: XCTestCase {
     // MARK: - Per-connection admission gate
 
     func testGateRequiresFreshReceiverAcceptancePerConnection() {
-        var gate = SessionAdmissionGate(receiverSupportsInvitations: true, needsSenderApproval: true)
+        var gate = SessionAdmissionGate(needsSenderApproval: true)
         gate.receiverResponded(.accepted)
         gate.senderDecided(accept: true)
         XCTAssertEqual(gate.state, .admitted)
-        gate.beginConnection(receiverSupportsInvitations: true)
+        gate.beginConnection()
         XCTAssertEqual(gate.state, .waiting)
         XCTAssertTrue(gate.senderApproved, "the Mac user's decision is about the logical session")
         gate.receiverResponded(.accepted)
         XCTAssertEqual(gate.state, .admitted)
 
-        var refused = SessionAdmissionGate(receiverSupportsInvitations: true, needsSenderApproval: false)
+        var refused = SessionAdmissionGate(needsSenderApproval: false)
         refused.receiverResponded(.blocked)
-        refused.beginConnection(receiverSupportsInvitations: true)
+        refused.beginConnection()
         XCTAssertEqual(refused.state, .refused(.blocked))
-
-        var legacy = SessionAdmissionGate(receiverSupportsInvitations: false, needsSenderApproval: false)
-        legacy.beginConnection(receiverSupportsInvitations: false)
-        XCTAssertEqual(legacy.state, .admitted)
     }
 
     // MARK: - Input requests across a connection change

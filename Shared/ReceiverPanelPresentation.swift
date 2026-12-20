@@ -15,14 +15,15 @@ struct DisplayModePickerState: Equatable {
     let extendDisabled: Bool
 
     /// `nil` while the Mac has not confirmed a mode yet (the panel then shows
-    /// "Waiting for Mac" instead of a picker).
+    /// "Waiting for Mac" instead of a picker). Disabled until a supported
+    /// Mac's welcome (`macProtocolVersion` is `assumedWhenAbsent` before it).
     init?(confirmed: ReceiverDisplayMode?, pending: ReceiverDisplayMode?,
           connected: Bool, macProtocolVersion: Int, videoEnabled: Bool) {
         guard let confirmed else { return nil }
         selection = pending ?? confirmed
         isSwitching = pending != nil
         isEnabled = connected
-            && macProtocolVersion >= WireProtocol.displayModeWireVersion
+            && macProtocolVersion >= WireProtocol.minSupportedPeer
             && pending == nil
         extendDisabled = !videoEnabled
     }

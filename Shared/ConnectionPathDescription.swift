@@ -41,25 +41,42 @@ struct NoHostToHostCableInterfaces: HostToHostCableInterfaceChecking {
 struct ConnectionPathDescription: Equatable, Sendable {
     static let directCableLabel = "Thunderbolt"
 
+    static let relayLabel = "Relay"
+
     let route: ConnectionRoute
     let isDirectCable: Bool
+    /// Carried by the Connect from Anywhere relay: route `.remote`, worded
+    /// "Relay" so nobody mistakes it for a private network.
+    let isRelay: Bool
 
     /// The plain route wording, with no path evidence.
     init(route: ConnectionRoute) {
         self.route = route
         self.isDirectCable = false
+        self.isRelay = false
+    }
+
+    /// A connection through the relay.
+    static let relayed = ConnectionPathDescription(relayed: ())
+
+    private init(relayed: Void) {
+        self.route = .remote
+        self.isDirectCable = false
+        self.isRelay = true
     }
 
     init(route: ConnectionRoute, evidence: ConnectionPathEvidence?,
          cableInterfaces: HostToHostCableInterfaceChecking) {
         self.route = route
+        self.isRelay = false
         self.isDirectCable = evidence.map {
             Self.isVerifiedDirectCable(route: route, evidence: $0, cableInterfaces: cableInterfaces)
         } ?? false
     }
 
     var label: String {
-        isDirectCable ? Self.directCableLabel : route.rawValue
+        if isRelay { return Self.relayLabel }
+        return isDirectCable ? Self.directCableLabel : route.rawValue
     }
 
     /// What a surface shows for `route` given the last published wording:
@@ -164,6 +181,9 @@ enum ActiveConnectionStatus: Equatable, Sendable {
         case .awdl: return String(localized: "A direct Wi-Fi link between the devices (AWDL), no router in between.",
                                   comment: "Active Connection detail")
         case .lan: return String(localized: "The local network (Wi-Fi or Ethernet).", comment: "Active Connection detail")
+        case .remote where path.isRelay:
+            return String(localized: "Another network, through your relay. It passes encrypted data it can't read.",
+                          comment: "Active Connection detail: Connect from Anywhere relay")
         case .remote: return String(localized: "Another network, through a VPN such as Tailscale.",
                                     comment: "Active Connection detail")
         }

@@ -107,8 +107,7 @@ Safety rules (PROTOCOL.md 6.10):
   floating, tucking or fullscreening a pane on the device never touches the
   Mac window, and nothing does it automatically.
 - Needs control of the Mac. The Mac checks again right before it acts, and
-  does nothing while the Privacy Shield asks for its password or Mission
-  Control is open.
+  does nothing while Mission Control is open.
 - Only the exact window the pane shows: the same window id, app and
   identity the Mac listed, matched to exactly one standard window by
   Accessibility with the same frame and title. Anything less certain is

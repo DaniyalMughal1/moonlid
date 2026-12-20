@@ -58,6 +58,11 @@ struct MacLockTracker: Equatable, Sendable {
     }
 }
 
+extension MacScreenPrivacy {
+    /// Talk and Dictate stop for whatever stops the screen and input: fail closed.
+    var stopsTalk: Bool { !allowsContent }
+}
+
 /// The one lock-protected answer every content and input path reads, on any thread.
 final class MacPrivacyGate: @unchecked Sendable {
     /// Starts from a real read (fail closed). The app keeps it current (`MacLockMonitor`) from
