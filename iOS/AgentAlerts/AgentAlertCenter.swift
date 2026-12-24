@@ -93,8 +93,12 @@ final class AgentAlertCenter: NSObject, ObservableObject {
             identifier: Self.category, actions: [gotIt], intentIdentifiers: [],
             hiddenPreviewsBodyPlaceholder: String(localized: "Agent alert"), options: [])])
         refreshAuthorization()
+        InstallReminders.shared.refresh()
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
-            .sink { [weak self] _ in self?.refreshAuthorization() }
+            .sink { [weak self] _ in
+                self?.refreshAuthorization()
+                InstallReminders.shared.refresh()
+            }
             .store(in: &cancellables)
         NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
             .receive(on: RunLoop.main)

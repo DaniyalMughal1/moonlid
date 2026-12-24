@@ -337,6 +337,7 @@ private struct GeneralSettingsPage: View {
             } footer: {
                 Text("Hear when Claude Code or Codex on your Mac needs you, with or without the stream.")
             }
+            InstallReminderSettingsSection()
             AppLockSettingsSection()
             WatchSettingsSection()
         }

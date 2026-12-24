@@ -2932,11 +2932,6 @@ struct IdleView: View {
         }
     }
 
-    /// When this personally signed install stops opening (nil for App Store and TestFlight builds).
-    private static let installExpires: Date? = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
-        .flatMap { try? Data(contentsOf: $0) }
-        .flatMap(InstallExpiry.expirationDate(profile:))
-
     private var macsCard: some View {
         let macs = homeMacs()
         return VStack(alignment: .leading, spacing: 0) {
@@ -2964,14 +2959,7 @@ struct IdleView: View {
             }
             .font(.subheadline)
             .accessibilityIdentifier("addMac")
-            if let expiry = InstallExpiry.notice(expires: Self.installExpires, now: Date()) {
-                Label(expiry, systemImage: "clock.badge.exclamationmark")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 8)
-                    .accessibilityIdentifier("idle.installExpiry")
-            }
+            InstallExpiryCardRow()
             if let keptSession, macs.contains(where: { sessionRole($0) == .otherMacInSession }) {
                 Text("Disconnect from \(keptSession.macName) to connect to another.")
                     .font(.footnote)
