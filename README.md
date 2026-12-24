@@ -2,10 +2,17 @@
   <img src="docs/assets/icon.png" width="104" alt="Moonlid crescent">
 </p>
 <h1 align="center">Moonlid</h1>
-<p align="center"><strong>See and control your Mac from your iPhone.</strong></p>
-<p align="center">Use touch and the keyboard, or hold Talk to speak to Skydive through your AirPods.</p>
+<p align="center"><strong>See your Mac on your iPhone. Hold Talk and use your AirPods to control it.</strong></p>
 <p align="center">
-  <a href="#install-with-your-coding-agent">Install</a> ·
+  <a href="https://daniyal.md/media/video/moonlid.mp4"><img src="docs/assets/demo-poster.jpg" width="820" alt="Play the Moonlid demo. An iPhone mirrors a Mac's desktop with Talk held down, and the Mac shows the spoken request: Open Claude and ask Claude Code to build me a tic-tac-toe app."></a>
+</p>
+<p align="center">
+  <a href="https://daniyal.md/media/video/moonlid.mp4"><strong>▶ Watch the 37-second demo</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#install-with-your-coding-agent"><strong>Install Moonlid</strong></a>
+</p>
+<p align="center"><sub>Touch and the keyboard work on their own. Talk needs OpenAI's Skydive and a <a href="#voice">one-time microphone setup</a> on your Mac. Away from your Wi-Fi, you need <a href="#away-from-wi-fi">Tailscale or your own relay</a>.</sub></p>
+<p align="center">
   <a href="#getting-started">Get started</a> ·
   <a href="#away-from-wi-fi">Away from Wi-Fi</a> ·
   <a href="#voice">Voice</a> ·
