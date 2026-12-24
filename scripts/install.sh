@@ -26,7 +26,11 @@
 #   - builds into ~/Library/Caches/Moonlid/build;
 #   - copies Moonlid.app into /Applications, replacing only a Moonlid.app
 #     that has this checkout's bundle ID;
-#   - installs and opens the iPhone app with Xcode's devicectl.
+#   - installs the iPhone app over the one that's there and opens it, with
+#     Xcode's devicectl, after checking how the new build is signed. If Xcode
+#     signed it with a profile that ends soon, that one profile is moved from
+#     Xcode's folder to ~/Library/Caches/Moonlid/replaced-profiles, so Xcode
+#     asks Apple for a new one (and moved back if it doesn't get one).
 # It never uses sudo, never installs other software (XcodeGen, BlackHole,
 # Ollama, models) and never changes system settings. It prints how, and you
 # decide. Run it again at any time: every step checks first, an up-to-date
@@ -44,6 +48,10 @@ app_name=Moonlid
 [[ $config == Debug ]] && app_name="Moonlid Dev"
 min_macos=14.0
 min_ios=16.4
+ios_app=$dd/Build/Products/$config-iphoneos/OpenSidecariOS.app
+installs=$cache/iphone-installs.txt   # what this Mac last put on each iPhone, and when it stops opening
+xcode_profiles=${MOONLID_XCODE_PROFILES:-$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles}   # overridable only to test the installer
+renew_below=$(( 6 * 86400 ))   # a free team's profile lasts 7 days: with less than 6 left, ask for a new one
 
 mode=install
 team="" prefix="" found_team="" proposed_prefix="" phone_count=0 xcode_ok=0 built_app="" udid="" phone=""
@@ -59,7 +67,7 @@ while (( $# )); do
     --device) shift; device=${1:-} ;;
     --team) shift; team_arg=${1:-} ;;
     --write-env|--quit-running|--remove-app|--reset-permissions|--delete-cache) approved+=(${1#--}) ;;
-    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) print -u2 "Unknown option: $1 (see --help)"; exit 2 ;;
   esac
   shift
@@ -73,6 +81,7 @@ trap 'print -u2 ""; print -u2 "Interrupted. Nothing is half-installed: run the s
 # ---------- output helpers ----------
 ok()   { print -r -- "  ok    $*"; }
 miss() { print -r -- "  MISS  $*"; missing=$((missing + 1)); }
+stale() { print -r -- "  STALE $*"; stale_count=$((stale_count + 1)); }   # worth fixing, never blocks a build
 opt()  { print -r -- "  --    $*"; }
 info() { print -r -- "        $*"; }
 step() { print -r -- ""; print -r -- "==> $*"; }
@@ -104,8 +113,73 @@ json_eval() { # json_eval FILE 'js expression over d' -> prints result
 }
 env_get() { [[ -f .env ]] && sed -n "s/^$1=//p" .env | tail -1 || true; }
 
+# ---------- how the iPhone app is signed (read-only) ----------
+now_s() { date +%s; }
+when() { LC_ALL=C date -r "$1" '+%a %b %-d, %Y at %-I:%M %p %Z'; }   # this Mac's time zone
+span() { # span SECONDS -> "5 hours"
+  local n=$1
+  if (( n < 3600 )); then print "less than an hour"
+  elif (( n < 7200 )); then print "1 hour"
+  elif (( n < 2 * 86400 )); then print "$(( n / 3600 )) hours"
+  else print "$(( n / 86400 )) days"; fi
+}
+plist_get() { plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
+
+# read_profile FILE -> profile_state (missing, unreadable or ok), profile_expires
+# (seconds since 1970) and the decoded profile in $profile_plist. openssl rather
+# than 'security cms', which adds the signer's certificate to your keychain.
+profile_state=missing profile_expires=0 profile_plist=$scratch/profile.plist
+read_profile() {
+  local raw
+  profile_state=missing profile_expires=0
+  [[ -f $1 ]] || return 0
+  profile_state=unreadable
+  /usr/bin/openssl smime -verify -noverify -inform der -in "$1" > "$profile_plist" 2>/dev/null || return 0
+  raw=$(plist_get "$profile_plist" ExpirationDate) || return 0
+  raw=$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$raw" +%s 2>/dev/null) || return 0
+  profile_expires=$raw profile_state=ok
+}
+
+phone_key() { print -rn -- "$1" | shasum -a 256 | cut -c1-12; }
+last_install() { # last_install UDID BUNDLE -> when the app last installed there from this Mac stops opening
+  [[ -f $installs ]] || return 0
+  awk -v k="$(phone_key "$1")" -v b="$2" '$1 == k && $2 == b && $3 ~ /^[0-9]+$/ { e = $3 } END { if (e) print e }' "$installs"
+}
+remember_install() { # remember_install UDID BUNDLE EXPIRES
+  local key=$(phone_key "$1")
+  { [[ ! -f $installs ]] || awk -v k="$key" -v b="$2" '!($1 == k && $2 == b)' "$installs"
+    print -r -- "$key $2 $3 $(now_s)"; } > "$installs.new"
+  mv "$installs.new" "$installs"
+}
+
+report_deadline() { # report_deadline "what" EXPIRES. Whole seconds: the deadline itself counts as expired.
+  local left=$(( $2 - $(now_s) ))
+  if (( left <= 0 )); then stale "$1 stopped opening on $(when $2) ($(span $(( -left ))) ago). Renew it: scripts/install.sh --iphone"
+  elif (( left < 2 * 86400 )); then opt "$1 opens until $(when $2): $(span $left) left. Renew it now: scripts/install.sh --iphone"
+  else ok "$1 opens until $(when $2): $(span $left) left. Renew it with scripts/install.sh --iphone"; fi
+}
+report_phone_app() {
+  local line known=0
+  if [[ -f $installs ]]; then
+    for line in ${(f)"$(<$installs)"}; do
+      local -a f=(${=line})
+      [[ ${f[2]:-} == "${prefix:-none}.ios" && ${f[3]:-} == <-> && ${f[4]:-} == <-> ]] || continue
+      known=1; report_deadline "The iPhone app installed on $(LC_ALL=C date -r ${f[4]} '+%b %-d')" ${f[3]}
+    done
+  fi
+  (( known )) && return 0
+  # No record: all this Mac can say is how its last build was signed.
+  [[ -d $ios_app ]] || return 0
+  read_profile "$ios_app/embedded.mobileprovision"
+  case $profile_state in
+    ok) report_deadline "The last iPhone app built here" $profile_expires ;;
+    missing) opt "The last iPhone app built here has no signing profile, so there's no expiry to read. scripts/install.sh --iphone builds a new one" ;;
+    unreadable) opt "The last iPhone app built here has a signing profile that can't be read, so its expiry is unknown. scripts/install.sh --iphone builds a new one" ;;
+  esac
+}
+
 # ---------- detection (read-only) ----------
-missing=0
+missing=0 stale_count=0
 detect() {
   step "This Mac"
   local macos=$(sw_vers -productVersion)
@@ -196,18 +270,7 @@ detect() {
       done
     fi
   else opt "Can't list iPhones (needs full Xcode)"; fi
-  local profile=$dd/Build/Products/$config-iphoneos/OpenSidecariOS.app/embedded.mobileprovision
-  if [[ -f $profile ]]; then
-    local expires=$(security cms -D -i "$profile" 2>/dev/null | plutil -extract ExpirationDate raw -o - - 2>/dev/null || true)
-    if [[ -n $expires ]]; then
-      local exp_s=$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$expires" +%s 2>/dev/null || print 0)
-      local days=$(( (exp_s - $(date +%s)) / 86400 ))
-      if (( exp_s == 0 )); then :
-      elif (( days < 0 )); then miss "The iPhone app built here expired on ${expires%T*}: it won't open. Refresh it: scripts/install.sh --iphone"
-      elif (( days < 2 )); then opt "The iPhone app built here expires ${expires%T*} (in $days day(s)). Refresh it: scripts/install.sh --iphone"
-      else ok "The iPhone app built here is signed until ${expires%T*} ($days days). Refresh with scripts/install.sh --iphone"; fi
-    fi
-  fi
+  report_phone_app
 
   step "Optional, for agents and voice (Moonlid works without them)"
   [[ -d /Applications/ChatGPT.app ]] && ok "ChatGPT app (for OpenAI's Skydive agent)" || opt "ChatGPT app not found (needed only for the Skydive agent)"
@@ -291,8 +354,14 @@ install_mac() {
 }
 
 pick_phone() {
-  local devs=$scratch/devices.json
+  local devs=$scratch/devices.json idle
   xcrun devicectl list devices --json-output "$devs" >/dev/null 2>&1 || die "Can't list devices (is full Xcode selected?)"
+  # A phone that's plugged in but idle shows as disconnected until something talks to it.
+  for idle in $(json_eval "$devs" 'd.result.devices.filter(x=>x.hardwareProperties.reality=="physical"&&x.hardwareProperties.platform=="iOS"&&x.connectionProperties.tunnelState=="disconnected").map(x=>x.hardwareProperties.udid).join(" ")'); do
+    [[ -z $device || $device == "$idle" ]] || continue
+    xcrun devicectl device info lockState --device "$idle" --timeout 20 >/dev/null 2>&1 || true
+    xcrun devicectl list devices --json-output "$devs" >/dev/null 2>&1 || true
+  done
   local list=$(json_eval "$devs" 'd.result.devices.filter(x=>x.hardwareProperties.reality=="physical"&&x.hardwareProperties.platform=="iOS"&&x.connectionProperties.tunnelState=="connected").map(x=>x.hardwareProperties.udid+"|"+x.deviceProperties.osVersionNumber+"|"+(x.deviceProperties.developerModeStatus||"unknown")).join("\n")')
   if [[ -n $device ]]; then
     phone=$(print -r -- "$list" | grep "^$device|" || true)
@@ -308,30 +377,125 @@ pick_phone() {
   [[ ${f[3]} == enabled ]] || die "Developer Mode is off on this iPhone. Settings > Privacy & Security > Developer Mode, turn it on, restart, confirm, then run this again. (If the switch isn't there yet, open Xcode > Window > Devices and Simulators with the phone connected once.)"
 }
 
+build_phone() {
+  xcodebuild -project MeowDisplay.xcodeproj -scheme OpenSidecariOS -configuration "$config" \
+    -destination "id=$udid" -derivedDataPath "$dd" -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+    DEVELOPMENT_TEAM="$team" build > "$cache/ios-build.log" 2>&1
+}
+
+# Everything iOS will check, checked here first. 0 when $ios_app can go on this
+# iPhone ($profile_expires is its deadline); otherwise 1, with the reason in $why.
+check_phone_app() {
+  local bid full lead pattern signed cert ends i n
+  why=""
+  [[ -d $ios_app ]] || { why="The built app is missing."; return 1; }
+  bid=$(plist_get "$ios_app/Info.plist" CFBundleIdentifier) || bid=missing
+  [[ $bid == "$prefix.ios" ]] || { why="Its bundle ID is $bid, not $prefix.ios."; return 1; }
+  codesign --verify --deep --strict "$ios_app" 2>/dev/null || { why="Its signature doesn't verify."; return 1; }
+  [[ $(codesign -dvv "$ios_app" 2>&1 | sed -n 's/^TeamIdentifier=//p') == "$team" ]] || { why="It's signed by another team, not $(mask $team)."; return 1; }
+
+  read_profile "$ios_app/embedded.mobileprovision"
+  case $profile_state in
+    missing) why="It has no signing profile, so iOS would refuse it."; return 1 ;;
+    unreadable) why="Its signing profile can't be read, so its expiry can't be checked."; return 1 ;;
+  esac
+  [[ $(plist_get "$profile_plist" TeamIdentifier.0) == "$team" ]] || { why="Its profile belongs to another team, not $(mask $team)."; return 1; }
+  full=$(plist_get "$profile_plist" Entitlements.application-identifier) || full=""
+  lead=$(plist_get "$profile_plist" ApplicationIdentifierPrefix.0) || lead=$team
+  pattern=${full#$lead.}   # the bundle ID, or a wildcard such as com.example.*
+  [[ $bid == ${~pattern} ]] || { why="Its profile is for another app ($pattern)."; return 1; }
+  codesign -d --entitlements - --xml "$ios_app" > "$scratch/entitlements.plist" 2>/dev/null || true
+  signed=$(plist_get "$scratch/entitlements.plist" application-identifier) || signed=""
+  [[ $signed == "$lead.$bid" ]] || { why="Its signed entitlements don't match its profile."; return 1; }
+  [[ $(plist_get "$profile_plist" ProvisionsAllDevices) == true ]] \
+    || plutil -extract ProvisionedDevices xml1 -o - "$profile_plist" 2>/dev/null | grep -qF "<string>$udid</string>" \
+    || { why="Its profile doesn't include this iPhone ($(mask $udid))."; return 1; }
+
+  # The certificate that signed it has to be one the profile names, and still valid.
+  rm -f "$scratch"/signer*(N)
+  codesign -d --extract-certificates="$scratch/signer" "$ios_app" 2>/dev/null || true
+  [[ -f $scratch/signer0 ]] || { why="Its signing certificate can't be read."; return 1; }
+  cert=$(base64 -i "$scratch/signer0" | tr -d '\n') n=$(plist_get "$profile_plist" DeveloperCertificates) || n=0
+  for (( i = 0; i < n; i++ )); do
+    [[ $(plist_get "$profile_plist" DeveloperCertificates.$i | tr -d '\n') == "$cert" ]] && break
+  done
+  (( i < n )) || { why="Its signing certificate isn't in its profile."; return 1; }
+  ends=$(/usr/bin/openssl x509 -inform der -in "$scratch/signer0" -noout -enddate | sed 's/^notAfter=//')
+  ends=$(LC_ALL=C date -j -u -f '%b %e %H:%M:%S %Y GMT' "$ends" +%s 2>/dev/null) || ends=0
+  (( ends > $(now_s) )) || { why="Its signing certificate has expired."; return 1; }
+  (( profile_expires > $(now_s) )) || { why="Xcode signed it with a profile that already expired ($(when $profile_expires))."; return 1; }
+}
+
+# Xcode keeps signing with the profile it has until that profile expires, so a
+# rebuild alone can leave the deadline where it was. This sets aside the one
+# profile for this app and team, and builds again so Xcode asks Apple for a new
+# one. 0 if the deadline moved; otherwise the first build and the profile are back.
+fresh_profile() {
+  local old=$profile_expires bid=$prefix.ios p kept=$cache/replaced-profiles
+  local -a mine
+  for p in "$xcode_profiles"/*.mobileprovision(N); do
+    read_profile "$p"
+    [[ $profile_state == ok && $(plist_get "$profile_plist" IsXcodeManaged) == true \
+       && $(plist_get "$profile_plist" TeamIdentifier.0) == "$team" \
+       && $(plist_get "$profile_plist" Entitlements.application-identifier) == *".$bid" ]] && mine+=("$p")
+  done
+  profile_expires=$old
+  (( ${#mine} )) || return 1
+  info "Xcode reused a profile that ends on $(when $old). Asking for a new one (builds again)."
+  ditto "$ios_app" "$scratch/first-build.app"
+  mkdir -p "$kept"
+  for p in $mine; do mv -f "$p" "$kept/"; done
+  if build_phone && check_phone_app && (( profile_expires > old )); then return 0; fi
+  for p in $mine; do [[ -e $p ]] || cp -p "$kept/${p:t}" "$p"; done
+  rm -rf "$ios_app"; ditto "$scratch/first-build.app" "$ios_app"
+  check_phone_app || die "The iPhone app can't be installed. $why Nothing was installed. Run scripts/install.sh --iphone again."
+  return 1
+}
+
 install_phone() {
   pick_phone
+  local bid=$prefix.ios before after launch=$cache/ios-launch.log
+  before=$(last_install "$udid" "$bid")
+  if [[ -z $before ]]; then   # nothing on record: the last build here is the best guess at what the phone has
+    read_profile "$ios_app/embedded.mobileprovision"
+    [[ $profile_state == ok ]] && before=$profile_expires
+  fi
   step "Building Moonlid for the iPhone ($(mask $udid), $config) — the first build registers the phone with your team"
-  local log=$cache/ios-build.log
-  if ! xcodebuild -project MeowDisplay.xcodeproj -scheme OpenSidecariOS -configuration "$config" \
-       -destination "id=$udid" -derivedDataPath "$dd" -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
-       DEVELOPMENT_TEAM="$team" build > "$log" 2>&1; then
-    grep -E "error:|provisioning|App ID|maximum" "$log" | head -10
-    die "The iPhone build failed (log: $log). Common fixes: open MeowDisplay.xcodeproj in Xcode, select OpenSidecariOS > Signing & Capabilities and pick your team; a free Personal Team can register at most 10 app IDs a week."
+  if ! build_phone; then
+    grep -E "error:|provisioning|App ID|maximum" "$cache/ios-build.log" | head -10
+    die "The iPhone build failed (log: $cache/ios-build.log). Common fixes: open MeowDisplay.xcodeproj in Xcode, select OpenSidecariOS > Signing & Capabilities and pick your team; a free Personal Team can register at most 10 app IDs a week."
   fi
-  local ios_app="$dd/Build/Products/$config-iphoneos/OpenSidecariOS.app"
-  [[ -d $ios_app ]] || ios_app=$(print -r -- "$dd"/Build/Products/"$config"-iphoneos/*.app(N[1]))
-  [[ -d $ios_app ]] || die "The built iPhone app is missing"
-  step "Installing on the iPhone (keep it unlocked)"
-  xcrun devicectl device install app --device "$udid" "$ios_app" > "$cache/ios-install.log" 2>&1 || { tail -5 "$cache/ios-install.log"; die "Install failed (log: $cache/ios-install.log)"; }
+  check_phone_app || die "The iPhone app was built, but it can't be installed. $why Nothing was installed. Next: open Xcode > Settings > Accounts and check your Apple ID is signed in, then MeowDisplay.xcodeproj > OpenSidecariOS > Signing & Capabilities (Automatically manage signing on, your team picked), and run scripts/install.sh --iphone again."
+  if (( profile_expires - $(now_s) < renew_below )); then fresh_profile || true; fi
+  after=$profile_expires
+  ok "Built, signed for this iPhone, and checked"
+
+  step "Installing on the iPhone, over the app that's there (keep it unlocked)"
+  xcrun devicectl device install app --device "$udid" "$ios_app" > "$cache/ios-install.log" 2>&1 || { tail -5 "$cache/ios-install.log"; die "Install failed (log: $cache/ios-install.log). The app already on the phone wasn't changed. Connect the cable, unlock the phone and run scripts/install.sh --iphone again."; }
   ok "Installed"
-  local bid=$(defaults read "$ios_app/Info" CFBundleIdentifier)
-  if xcrun devicectl device process launch --device "$udid" "$bid" > "$cache/ios-launch.log" 2>&1; then ok "Opened Moonlid on the iPhone"
+  remember_install "$udid" "$bid" "$after"
+  if [[ -n $before ]] && (( after > before )); then
+    ok "Renewed: Moonlid now opens until $(when $after) ($(span $(( after - $(now_s) ))) left)"
+    info "Before: $(when $before)"
+  elif (( after - $(now_s) >= renew_below )); then
+    if [[ -n $before ]]; then ok "Same deadline as before: $(when $after) ($(span $(( after - $(now_s) ))) left). It didn't need renewing yet"
+    else ok "Moonlid opens until $(when $after) ($(span $(( after - $(now_s) ))) left)"; fi
   else
-    info "Couldn't open it automatically (the phone may be locked, or it doesn't trust your developer profile yet)."
-    info "On the iPhone: Settings > General > VPN & Device Management > your Apple ID > Trust, then open Moonlid."
+    opt "Not renewed: Moonlid still opens only until $(when $after) ($(span $(( after - $(now_s) ))) left)"
+    info "Xcode didn't get a new signing profile. Open Xcode > Settings > Accounts, sign in to your Apple ID again if it"
+    info "asks, and run scripts/install.sh --iphone again. If the date still doesn't move, run it right after $(when $after)."
   fi
-  info "Allow Local Network when asked. Then on the Mac, Moonlid shows a pairing code: check it matches the phone's before you accept."
-  info "A free Personal Team's install stops opening after 7 days: run 'scripts/install.sh --iphone' again to refresh it."
+
+  if xcrun devicectl device process launch --device "$udid" "$bid" > "$launch" 2>&1; then ok "Opened Moonlid on the iPhone"
+  elif grep -qiE 'locked|not be, unlocked' "$launch"; then
+    opt "Not opened yet: the iPhone is locked. Unlock it and tap Moonlid, to check it and to update its reminders"
+  elif grep -qiE 'explicitly trusted|invalid code signature' "$launch"; then
+    opt "Not opened yet: iOS doesn't trust your developer profile yet"
+    info "On the iPhone: Settings > General > VPN & Device Management > your Apple ID > Trust, then open Moonlid."
+  else opt "Not opened yet (log: $launch). Tap Moonlid on the iPhone to check it"; fi
+  if [[ -n $before ]]; then info "Pairing and settings on the iPhone carry over."
+  else info "Allow Local Network when asked. Then on the Mac, Moonlid shows a pairing code: check it matches the phone's before you accept."; fi
+  info "A free Personal Team's profile ends seven days after Apple issues it, whenever you install. Renew with scripts/install.sh --iphone from this folder."
 }
 
 uninstall() {
@@ -369,8 +533,11 @@ case $mode in
     print -r -- "  Ready. 'scripts/install.sh' would: write .env if needed, generate the Xcode project, build $app_name,"
     print -r -- "  install it in /Applications and open it, then build and install the iPhone app on a connected iPhone."
     print -r -- "  Nothing was changed."
+    (( stale_count )) && print -r -- "  The iPhone app has expired (STALE above). That blocks nothing: connect the iPhone and renew it."
     if [[ -z $team || -z $prefix ]]; then
       print -r -- "  Next: scripts/install.sh --write-env   (saves the signing team and prefix shown above to .env; ask the owner first)"
+    elif (( stale_count )); then
+      print -r -- "  Next: scripts/install.sh --iphone"
     else
       print -r -- "  Next: scripts/install.sh"
     fi

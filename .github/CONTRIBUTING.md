@@ -15,7 +15,8 @@ pull requests are welcome at <https://github.com/DaniyalMughal1/moonlid>.
   claim an outcome the Mac didn't observe.
 - **Build and test**: `./generate.sh` (needs `.env`, see `scripts/install.sh --check`),
   then the `OpenSidecarMac` scheme's tests in Xcode, and `SkydiveKit/test.sh` for the
-  agent, voice and availability logic. Keep build products out of iCloud-synced folders.
+  agent, voice and availability logic. `scripts/tests/install-test.sh` covers the installer's
+  signing checks without Xcode or an iPhone. Keep build products out of iCloud-synced folders.
 - **Streaming, pairing or input bugs that also happen in MeowDisplay** belong upstream.
 
 By contributing you agree your contribution is licensed under GPL-3.0, like the rest
